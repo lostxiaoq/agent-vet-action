@@ -7,9 +7,9 @@
 
 `agent-vet-action` runs the complete `lostxiaoq` zero-dependency AI Agent DevTools Suite in a single CI step and publishes a unified **AI Agent Security & Context Scorecard** directly into `$GITHUB_STEP_SUMMARY`:
 
-1. **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** (`v1.1.0`) — Audits `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor `.mdc` rules, startup token budgets, mirror drift (`CD013`), Trojan Source (`CD012`), plaintext secrets (`CD007`/`CD010`), and `.claude/settings.json` hook RCE / wildcard permissions (`CD014`/`CD015`).
-2. **[`mcp-vet`](https://github.com/lostxiaoq/mcp-vet)** (`v1.1.0`) — Auto-detects `.mcp.json` / `.cursor/mcp.json` / `.vscode/mcp.json` (plus optional `tools/list` snapshots) to audit hardcoded secrets, unpinned `npx`/`uvx` runners, tool poisoning, cross-tool shadowing, and Claude/OpenAI/Gemini schema compatibility (`MC001`–`MC005`, `MV001`–`MV018`).
-3. **[`skill-vet`](https://github.com/lostxiaoq/skill-vet)** (`v1.1.0`) — Scans Agent Skills (`SKILL.md` + bundled `scripts/`) for hidden Unicode, dangerous shell pipelines, obfuscated dynamic `exec`/`eval`, symlink/Markdown link escapes, broad `allowed-tools` grants, broken links, trigger bloat (`SV001`–`SV014`), and auto-verifies `skills.lock.json` SHA-256 integrity.
+1. **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** (`v1.2.0`) — Audits `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor `.mdc` rules, startup token budgets, mirror drift (`CD013`), Trojan Source (`CD012`), plaintext secrets (`CD007`/`CD010`), and `.claude/settings.json` hook RCE / wildcard permissions (`CD014`/`CD015`).
+2. **[`mcp-vet`](https://github.com/lostxiaoq/mcp-vet)** (`v1.2.0`) — Auto-detects `.mcp.json` / `.cursor/mcp.json` / `.vscode/mcp.json` (plus optional `tools/list` snapshots) to audit hardcoded secrets, unpinned `npx`/`uvx`/Docker/Podman runners, privileged containers (`MC004`), tool poisoning, cross-tool shadowing, and Claude/OpenAI/Gemini schema compatibility (`MC001`–`MC005`, `MV001`–`MV018`).
+3. **[`skill-vet`](https://github.com/lostxiaoq/skill-vet)** (`v1.2.0`) — Scans Agent Skills (`SKILL.md` + bundled `scripts/`) for hidden Unicode, dangerous shell pipelines, obfuscated dynamic `exec`/`eval`, symlink/Markdown link escapes, broad `allowed-tools` grants, broken links, trigger bloat (`SV001`–`SV014`), and auto-verifies `skills.lock.json` SHA-256 integrity.
 
 ## Quick Start
 
@@ -35,16 +35,19 @@ jobs:
           sarif_file: agent-vet.sarif
 ```
 
-### With MCP `tools/list` Snapshot & OpenAI Strict Mode
+### With MCP `tools/list` Snapshot, OpenAI Strict Mode & PR Baseline Diff Gate
 
 ```yaml
-- uses: lostxiaoq/agent-vet-action@v1.2.0
+- uses: lostxiaoq/agent-vet-action@v1.3.0
   with:
     path: .
     context-max-tokens: 8000
     mcp-config: .mcp.json
     mcp-tools: tools.snapshot.json
     strict-openai: "true"
+    baseline-json: main-scorecard.json
+    fail-on-regression: "true"
+    max-token-delta: "250"
     fail-on-error: "true"
     fail-on-warning: "false"
 ```
@@ -62,12 +65,15 @@ jobs:
 | `skills-lock` | _(auto-detect)_ | Optional path to `skills.lock.json` for SHA-256 supply-chain verification |
 | `fail-on-error` | `"true"` | Fail workflow on any ERROR finding or token budget overrun |
 | `fail-on-warning` | `"false"` | Fail workflow on WARNING findings |
+| `baseline-json` | `""` | Optional previous `agent-vet.json` scorecard for PR regression diffing |
+| `fail-on-regression` | `"false"` | Fail workflow if errors increase, status/grade drops, or tokens exceed `max-token-delta` |
+| `max-token-delta` | `""` | Maximum allowed total token increase vs `baseline-json` (`0` = zero growth) |
 | `sarif-output` | `""` | Optional path to write a unified multi-run SARIF 2.1.0 file for GitHub Code Scanning |
 | `json-output` | `""` | Optional path to write the unified JSON scorecard |
 | `markdown-output` | `""` | Optional path to write the unified Markdown scorecard (e.g. for PR comment bots) |
-| `context-doctor-ref` | `v1.1.0` | Pinned git ref of `lostxiaoq/context-doctor` |
-| `mcp-vet-ref` | `v1.1.0` | Pinned git ref of `lostxiaoq/mcp-vet` |
-| `skill-vet-ref` | `v1.1.0` | Pinned git ref of `lostxiaoq/skill-vet` |
+| `context-doctor-ref` | `v1.2.0` | Pinned git ref of `lostxiaoq/context-doctor` |
+| `mcp-vet-ref` | `v1.2.0` | Pinned git ref of `lostxiaoq/mcp-vet` |
+| `skill-vet-ref` | `v1.2.0` | Pinned git ref of `lostxiaoq/skill-vet` |
 
 ## Outputs
 
@@ -81,6 +87,8 @@ jobs:
 | `lock-status` | `pass` / `fail` / `skipped` | SHA-256 lockfile verification status from `skill-vet verify` |
 | `total-errors` | `0` | Combined ERROR findings across all tools |
 | `total-warnings` | `0` | Combined WARNING findings across all tools |
+| `regression-status` | `clean` / `regressed` / `skipped` | PR baseline regression gate verdict vs `baseline-json` |
+| `token-delta` | `0` / `+120` / `-45` | Signed total token change vs `baseline-json` |
 
 ## License
 

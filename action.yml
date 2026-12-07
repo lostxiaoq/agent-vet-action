@@ -42,6 +42,18 @@ inputs:
     description: "Fail the workflow if any tool reports WARNING findings."
     required: false
     default: "false"
+  baseline-json:
+    description: "Optional path to a previous agent-vet-action JSON scorecard for PR regression diffing."
+    required: false
+    default: ""
+  fail-on-regression:
+    description: "Fail the workflow when baseline-json comparison detects regressions or token growth above max-token-delta."
+    required: false
+    default: "false"
+  max-token-delta:
+    description: "Optional maximum allowed total token increase vs baseline-json (empty = unlimited; 0 = zero growth)."
+    required: false
+    default: ""
   sarif-output:
     description: "Optional file path to write a unified SARIF 2.1.0 report for GitHub Code Scanning."
     required: false
@@ -57,15 +69,15 @@ inputs:
   context-doctor-ref:
     description: "Git ref of lostxiaoq/context-doctor to run."
     required: false
-    default: "v1.1.0"
+    default: "v1.2.0"
   mcp-vet-ref:
     description: "Git ref of lostxiaoq/mcp-vet to run."
     required: false
-    default: "v1.1.0"
+    default: "v1.2.0"
   skill-vet-ref:
     description: "Git ref of lostxiaoq/skill-vet to run."
     required: false
-    default: "v1.1.0"
+    default: "v1.2.0"
 
 outputs:
   overall-status:
@@ -92,6 +104,12 @@ outputs:
   total-warnings:
     description: "Combined WARNING count across all tools."
     value: ${{ steps.run.outputs.total-warnings }}
+  regression-status:
+    description: "PR baseline diff status: clean, regressed, or skipped."
+    value: ${{ steps.run.outputs.regression-status }}
+  token-delta:
+    description: "Signed total token delta vs baseline-json (0 if skipped)."
+    value: ${{ steps.run.outputs.token-delta }}
 
 runs:
   using: "composite"
@@ -164,6 +182,15 @@ runs:
         fi
         if [ "${{ inputs.fail-on-warning }}" = "true" ]; then
           ARGS+=(--fail-on-warning)
+        fi
+        if [ -n "${{ inputs.baseline-json }}" ]; then
+          ARGS+=(--baseline-json "${{ inputs.baseline-json }}")
+        fi
+        if [ "${{ inputs.fail-on-regression }}" = "true" ]; then
+          ARGS+=(--fail-on-regression)
+        fi
+        if [ -n "${{ inputs.max-token-delta }}" ]; then
+          ARGS+=(--max-token-delta "${{ inputs.max-token-delta }}")
         fi
         if [ -n "${{ inputs.sarif-output }}" ]; then
           ARGS+=(--sarif-output "${{ inputs.sarif-output }}")

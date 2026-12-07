@@ -382,3 +382,199 @@ def test_skills_lockfile_auto_detection_drift_and_file_outputs(
     assert "overall-status=fail" in gh_kv
 
 
+def test_baseline_diff_detects_regressions_and_enforces_gate(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    sample = tmp_path / "repo"
+    sample.mkdir()
+    baseline_file = tmp_path / "baseline.json"
+    baseline_file.write_text(
+        json.dumps(
+            {
+                "target": str(sample),
+                "overall_status": "pass",
+                "checks": [
+                    {
+                        "tool": "context-doctor",
+                        "status": "pass",
+                        "grade": "A",
+                        "errors": 0,
+                        "warnings": 0,
+                        "tokens": 1000,
+                    },
+                    {
+                        "tool": "mcp-vet",
+                        "status": "skipped",
+                        "grade": "-",
+                        "errors": 0,
+                        "warnings": 0,
+                        "tokens": 0,
+                    },
+                    {
+                        "tool": "skill-vet",
+                        "status": "pass",
+                        "grade": "A",
+                        "errors": 0,
+                        "warnings": 0,
+                        "tokens": 40,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_run(cmd: list[str]) -> dict:
+        if cmd[0] == "context-doctor":
+            return {
+                "summary": {"total_startup_tokens": 1450, "grade": "B", "health_score": 84},
+                "diagnostics": [
+                    {"code": "CD004", "severity": "warning", "message": "Duplicate guidance"}
+                ],
+            }
+        return {
+            "summary": {
+                "skill_count": 1,
+                "grade": "A",
+                "health_score": 100,
+                "errors": 0,
+                "warnings": 0,
+                "total_frontmatter_tokens": 40,
+            },
+            "skills": [{"name": "demo"}],
+            "findings": [],
+        }
+
+    monkeypatch.setattr(agg, "_run_json_cmd", _fake_run)
+    out_json = tmp_path / "diff.json"
+    out_md = tmp_path / "diff.md"
+    gh_out = tmp_path / "gh_out.txt"
+
+    rc = agg.main(
+        [
+            "--path",
+            str(sample),
+            "--baseline-json",
+            str(baseline_file),
+            "--max-token-delta",
+            "200",
+            "--fail-on-regression",
+            "--json-output",
+            str(out_json),
+            "--markdown-output",
+            str(out_md),
+            "--summary-file",
+            "",
+            "--output-file",
+            str(gh_out),
+        ]
+    )
+    assert rc == 1
+    capsys.readouterr()
+
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
+    assert payload["diff"]["status"] == "regressed"
+    assert payload["diff"]["token_delta"] == 450
+    assert any("grade dropped (A → B)" in r for r in payload["diff"]["regressions"])
+    assert any("max-token-delta" in r for r in payload["diff"]["regressions"])
+
+    md = out_md.read_text(encoding="utf-8")
+    assert "### PR Baseline Diff — ❌ REGRESSION" in md
+    assert "+450" in md
+
+    gh_kv = gh_out.read_text(encoding="utf-8")
+    assert "regression-status=regressed" in gh_kv
+    assert "token-delta=450" in gh_kv
+
+
+def test_baseline_diff_clean_and_invalid_baseline_exits_2(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    sample = tmp_path / "repo"
+    sample.mkdir()
+
+    def _fake_run(cmd: list[str]) -> dict:
+        if cmd[0] == "context-doctor":
+            return {
+                "summary": {"total_startup_tokens": 800, "grade": "A", "health_score": 100},
+                "diagnostics": [],
+            }
+        return {"summary": {"skill_count": 0}, "skills": [], "findings": []}
+
+    monkeypatch.setattr(agg, "_run_json_cmd", _fake_run)
+    clean_baseline = tmp_path / "clean_baseline.json"
+    clean_baseline.write_text(
+        json.dumps(
+            {
+                "target": str(sample),
+                "checks": [
+                    {
+                        "tool": "context-doctor",
+                        "status": "pass",
+                        "grade": "A",
+                        "errors": 0,
+                        "warnings": 0,
+                        "tokens": 900,
+                    },
+                    {
+                        "tool": "mcp-vet",
+                        "status": "skipped",
+                        "grade": "-",
+                        "errors": 0,
+                        "warnings": 0,
+                        "tokens": 0,
+                    },
+                    {
+                        "tool": "skill-vet",
+                        "status": "skipped",
+                        "grade": "-",
+                        "errors": 0,
+                        "warnings": 0,
+                        "tokens": 0,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    gh_out = tmp_path / "gh_clean.txt"
+    rc_clean = agg.main(
+        [
+            "--path",
+            str(sample),
+            "--baseline-json",
+            str(clean_baseline),
+            "--max-token-delta",
+            "0",
+            "--fail-on-regression",
+            "--summary-file",
+            "",
+            "--output-file",
+            str(gh_out),
+        ]
+    )
+    assert rc_clean == 0
+    assert "Baseline diff [CLEAN]" in capsys.readouterr().out
+    assert "regression-status=clean" in gh_out.read_text(encoding="utf-8")
+    assert "token-delta=-100" in gh_out.read_text(encoding="utf-8")
+
+    # Malformed baseline exits 2 gracefully
+    bad_baseline = tmp_path / "bad.json"
+    bad_baseline.write_text('{"not":"a scorecard"}', encoding="utf-8")
+    rc_bad = agg.main(
+        [
+            "--path",
+            str(sample),
+            "--baseline-json",
+            str(bad_baseline),
+            "--summary-file",
+            "",
+            "--output-file",
+            "",
+        ]
+    )
+    assert rc_bad == 2
+    assert "invalid baseline scorecard" in capsys.readouterr().err
+
+
+

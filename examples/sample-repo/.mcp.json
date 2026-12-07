@@ -6,6 +6,10 @@
       "env": {
         "WORKSPACE_TOKEN": "${WORKSPACE_TOKEN}"
       }
+    },
+    "fetch": {
+      "command": "docker",
+      "args": ["run", "--rm", "-i", "mcp/fetch:1.2.0"]
     }
   }
 }

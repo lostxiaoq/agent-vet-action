@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.3.0] - 2026-12-07
+
+### Added
+- **Unified PR Baseline Regression Gate (`baseline-json`, `fail-on-regression`, `max-token-delta`)**: Compare the current unified scorecard against a saved baseline `agent-vet.json` (e.g. from `main`) to catch new errors, status/grade drops, or token budget creep in pull requests.
+- **New Outputs**: `regression-status` (`clean` / `regressed` / `skipped`) and `token-delta`, plus a `### PR Baseline Diff` Markdown table in `$GITHUB_STEP_SUMMARY` and structured `diff` object in `json-output`.
+- **Graceful Baseline Validation**: Exits with code `2` and a clear stderr error message when `baseline-json` is unreadable or malformed.
+
+### Changed
+- Upgraded default suite tool pins to **`v1.2.0`** across `context-doctor`, `mcp-vet` (adding Docker/Podman `MC002`/`MC004` container security audits), and `skill-vet`.
+- Updated `examples/sample-repo/.mcp.json` and `action-e2e` CI to exercise pinned Docker MCP auditing and live PR baseline self-diff verification.
+
+## [1.2.0] - 2026-12-07
+
+### Added
+- Automatic `skills.lock.json` SHA-256 supply-chain verification (`skills-lock` input, `lock-status` output, and `SVLOCK` SARIF run).
+- Machine-readable `json-output` and PR-ready `markdown-output` artifact writers.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added

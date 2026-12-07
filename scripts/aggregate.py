@@ -32,6 +32,73 @@ _TOOL_URLS: dict[str, str] = {
 }
 
 
+_STATUS_RANK: dict[str, int] = {"skipped": 0, "pass": 1, "warn": 2, "fail": 3}
+_GRADE_RANK: dict[str, int] = {"A": 0, "B": 1, "C": 2, "D": 3, "F": 4}
+_VERSION = "1.3.0"
+
+
+@dataclass(frozen=True)
+class ToolDiff:
+    """Per-tool delta between a baseline scorecard and the current scorecard."""
+
+    tool: str
+    before_status: str
+    after_status: str
+    before_grade: str
+    after_grade: str
+    error_delta: int
+    warning_delta: int
+    token_delta: int
+    regressed: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tool": self.tool,
+            "before_status": self.before_status,
+            "after_status": self.after_status,
+            "before_grade": self.before_grade,
+            "after_grade": self.after_grade,
+            "error_delta": self.error_delta,
+            "warning_delta": self.warning_delta,
+            "token_delta": self.token_delta,
+            "regressed": self.regressed,
+        }
+
+
+@dataclass(frozen=True)
+class ScorecardDiff:
+    """PR baseline comparison across all tools in a UnifiedScorecard."""
+
+    baseline_target: str
+    error_delta: int
+    warning_delta: int
+    token_delta: int
+    tool_diffs: tuple[ToolDiff, ...]
+    regressions: tuple[str, ...]
+    max_token_delta: int | None = None
+
+    @property
+    def regressed(self) -> bool:
+        return bool(self.regressions)
+
+    @property
+    def status(self) -> str:
+        return "regressed" if self.regressed else "clean"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "baseline_target": self.baseline_target,
+            "status": self.status,
+            "regressed": self.regressed,
+            "error_delta": self.error_delta,
+            "warning_delta": self.warning_delta,
+            "token_delta": self.token_delta,
+            "max_token_delta": self.max_token_delta,
+            "regressions": list(self.regressions),
+            "tool_diffs": [td.to_dict() for td in self.tool_diffs],
+        }
+
+
 @dataclass(frozen=True)
 class UnifiedFinding:
     """Normalized finding carrying optional file location for SARIF 2.1.0 export."""
@@ -109,16 +176,24 @@ class UnifiedScorecard:
             return "warn"
         return "pass"
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
+    @property
+    def total_tokens(self) -> int:
+        return sum(c.tokens for c in self.checks)
+
+    def to_dict(self, diff: ScorecardDiff | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "target": self.target,
             "overall_status": self.overall_status,
             "total_errors": self.total_errors,
             "total_warnings": self.total_warnings,
+            "total_tokens": self.total_tokens,
             "budget_exceeded": self.budget_exceeded,
             "budget_note": self.budget_note,
             "checks": [c.to_dict() for c in self.checks],
         }
+        if diff is not None:
+            payload["diff"] = diff.to_dict()
+        return payload
 
 
 def parse_context_report(
@@ -355,7 +430,114 @@ def parse_skill_lock_report(data: dict[str, Any]) -> CheckResult:
     )
 
 
-def render_scorecard_markdown(card: UnifiedScorecard) -> str:
+def _fmt_signed(value: int) -> str:
+    return f"+{value:,}" if value > 0 else f"{value:,}"
+
+
+def diff_scorecards(
+    before_data: dict[str, Any],
+    after: UnifiedScorecard,
+    *,
+    max_token_delta: int | None = None,
+) -> ScorecardDiff:
+    """Compare a baseline unified JSON scorecard against the current UnifiedScorecard."""
+    if not isinstance(before_data, dict) or not isinstance(before_data.get("checks"), list):
+        raise ValueError(
+            "Baseline JSON must be a unified agent-vet-action scorecard with 'checks'."
+        )
+
+    before_checks_list = [c for c in before_data["checks"] if isinstance(c, dict) and c.get("tool")]
+    before_by_tool: dict[str, dict[str, Any]] = {str(c["tool"]): c for c in before_checks_list}
+    after_by_tool: dict[str, CheckResult] = {c.tool: c for c in after.checks}
+
+    ordered_tools: list[str] = list(after_by_tool.keys())
+    for tool_name in before_by_tool:
+        if tool_name not in after_by_tool:
+            ordered_tools.append(tool_name)
+
+    before_total_errors = sum(int(c.get("errors", 0)) for c in before_checks_list)
+    before_total_warnings = sum(int(c.get("warnings", 0)) for c in before_checks_list)
+    before_total_tokens = sum(int(c.get("tokens", 0)) for c in before_checks_list)
+
+    error_delta = after.total_errors - before_total_errors
+    warning_delta = after.total_warnings - before_total_warnings
+    token_delta = after.total_tokens - before_total_tokens
+
+    regressions: list[str] = []
+    if error_delta > 0:
+        regressions.append(
+            f"Total errors increased by {error_delta} "
+            f"({before_total_errors} → {after.total_errors})."
+        )
+
+    tool_diffs: list[ToolDiff] = []
+    for tool_name in ordered_tools:
+        b = before_by_tool.get(tool_name)
+        a = after_by_tool.get(tool_name)
+        b_status = str(b.get("status", "skipped")) if b else "skipped"
+        a_status = a.status if a else "skipped"
+        b_grade = str(b.get("grade", "-")) if b else "-"
+        a_grade = a.grade if a else "-"
+        b_err = int(b.get("errors", 0)) if b else 0
+        a_err = a.errors if a else 0
+        b_warn = int(b.get("warnings", 0)) if b else 0
+        a_warn = a.warnings if a else 0
+        b_tok = int(b.get("tokens", 0)) if b else 0
+        a_tok = a.tokens if a else 0
+
+        tool_regressed = False
+        if b_status != "skipped" and a_status != "skipped":
+            if _STATUS_RANK.get(a_status, 0) > _STATUS_RANK.get(b_status, 0):
+                tool_regressed = True
+                regressions.append(f"`{tool_name}` status degraded ({b_status} → {a_status}).")
+            if (
+                b_grade in _GRADE_RANK
+                and a_grade in _GRADE_RANK
+                and _GRADE_RANK[a_grade] > _GRADE_RANK[b_grade]
+            ):
+                tool_regressed = True
+                regressions.append(f"`{tool_name}` grade dropped ({b_grade} → {a_grade}).")
+        elif b_status == "skipped" and a_status == "fail":
+            tool_regressed = True
+            regressions.append(f"New failing check `{tool_name}` ({a_err} error(s)).")
+
+        if a_err > b_err:
+            tool_regressed = True
+
+        tool_diffs.append(
+            ToolDiff(
+                tool=tool_name,
+                before_status=b_status,
+                after_status=a_status,
+                before_grade=b_grade,
+                after_grade=a_grade,
+                error_delta=a_err - b_err,
+                warning_delta=a_warn - b_warn,
+                token_delta=a_tok - b_tok,
+                regressed=tool_regressed,
+            )
+        )
+
+    if max_token_delta is not None and token_delta > max_token_delta:
+        regressions.append(
+            f"Total token delta ({_fmt_signed(token_delta)}) exceeds max-token-delta "
+            f"({_fmt_signed(max_token_delta)})."
+        )
+
+    return ScorecardDiff(
+        baseline_target=str(before_data.get("target", "")),
+        error_delta=error_delta,
+        warning_delta=warning_delta,
+        token_delta=token_delta,
+        tool_diffs=tuple(tool_diffs),
+        regressions=tuple(regressions),
+        max_token_delta=max_token_delta,
+    )
+
+
+def render_scorecard_markdown(
+    card: UnifiedScorecard, diff: ScorecardDiff | None = None
+) -> str:
     """Render a GitHub Step Summary Markdown table for all executed tools."""
     icon_map = {"pass": "✅ PASS", "warn": "⚠️ WARN", "fail": "❌ FAIL", "skipped": "⏭️ SKIP"}
     overall_icon = icon_map[card.overall_status]
@@ -372,6 +554,42 @@ def render_scorecard_markdown(card: UnifiedScorecard) -> str:
         )
     if card.budget_exceeded and card.budget_note:
         lines.extend(["", f"> **Budget Gate Failed**: {card.budget_note}"])
+
+    if diff is not None:
+        diff_badge = "❌ REGRESSION" if diff.regressed else "✅ CLEAN"
+        lines.extend(
+            [
+                "",
+                f"### PR Baseline Diff — {diff_badge}",
+                "",
+                f"Totals vs baseline: errors `{_fmt_signed(diff.error_delta)}`, "
+                f"warnings `{_fmt_signed(diff.warning_delta)}`, "
+                f"tokens `{_fmt_signed(diff.token_delta)}`.",
+                "",
+                "| Tool | Status | Grade | Error Δ | Warning Δ | Token Δ |",
+                "|---|---|---|---:|---:|---:|",
+            ]
+        )
+        for td in diff.tool_diffs:
+            status_cell = (
+                f"`{td.before_status}` → `{td.after_status}`"
+                if td.before_status != td.after_status
+                else f"`{td.after_status}`"
+            )
+            grade_cell = (
+                f"**{td.before_grade} → {td.after_grade}**"
+                if td.before_grade != td.after_grade
+                else f"**{td.after_grade}**"
+            )
+            lines.append(
+                f"| `{td.tool}` | {status_cell} | {grade_cell} | "
+                f"{_fmt_signed(td.error_delta)} | {_fmt_signed(td.warning_delta)} | "
+                f"{_fmt_signed(td.token_delta)} |"
+            )
+        if diff.regressions:
+            lines.append("")
+            for reason in diff.regressions:
+                lines.append(f"- ❌ {reason}")
 
     any_details = [c for c in card.checks if c.details]
     if any_details:
@@ -394,7 +612,9 @@ def render_scorecard_markdown(card: UnifiedScorecard) -> str:
     return "\n".join(lines)
 
 
-def render_scorecard_terminal(card: UnifiedScorecard) -> str:
+def render_scorecard_terminal(
+    card: UnifiedScorecard, diff: ScorecardDiff | None = None
+) -> str:
     """Render a compact terminal summary."""
     lines = [
         f"agent-vet-action [{card.overall_status.upper()}]  |  Target: {card.target}",
@@ -408,10 +628,19 @@ def render_scorecard_terminal(card: UnifiedScorecard) -> str:
         )
     if card.budget_exceeded and card.budget_note:
         lines.append(f"\nBudget exceeded: {card.budget_note}")
+    if diff is not None:
+        lines.append(
+            f"\nBaseline diff [{diff.status.upper()}]: "
+            f"err={_fmt_signed(diff.error_delta)} "
+            f"warn={_fmt_signed(diff.warning_delta)} "
+            f"tok={_fmt_signed(diff.token_delta)}"
+        )
+        for reason in diff.regressions:
+            lines.append(f"  - {reason}")
     return "\n".join(lines)
 
 
-def build_unified_sarif(card: UnifiedScorecard, version: str = "1.2.0") -> dict[str, Any]:
+def build_unified_sarif(card: UnifiedScorecard, version: str = _VERSION) -> dict[str, Any]:
     """Build a multi-run SARIF 2.1.0 payload ready for GitHub Code Scanning upload."""
     lvl_map = {"error": "error", "warning": "warning", "info": "note"}
     runs: list[dict[str, Any]] = []
@@ -464,7 +693,7 @@ def build_unified_sarif(card: UnifiedScorecard, version: str = "1.2.0") -> dict[
     }
 
 
-def render_scorecard_sarif(card: UnifiedScorecard, version: str = "1.2.0") -> str:
+def render_scorecard_sarif(card: UnifiedScorecard, version: str = _VERSION) -> str:
     """Serialize unified SARIF 2.1.0 payload to formatted JSON."""
     return json.dumps(build_unified_sarif(card, version=version), indent=2, ensure_ascii=False)
 
@@ -483,7 +712,11 @@ def _run_json_cmd(cmd: list[str]) -> dict[str, Any]:
     return parsed
 
 
-def _write_github_outputs(card: UnifiedScorecard, output_file: str | None) -> None:
+def _write_github_outputs(
+    card: UnifiedScorecard,
+    output_file: str | None,
+    diff: ScorecardDiff | None = None,
+) -> None:
     if not output_file:
         return
     by_tool = {c.tool: c for c in card.checks}
@@ -507,6 +740,8 @@ def _write_github_outputs(card: UnifiedScorecard, output_file: str | None) -> No
         "lock-status": sk_lock.status if sk_lock else "skipped",
         "total-errors": str(card.total_errors),
         "total-warnings": str(card.total_warnings),
+        "regression-status": diff.status if diff is not None else "skipped",
+        "token-delta": str(diff.token_delta if diff is not None else 0),
     }
     with Path(output_file).open("a", encoding="utf-8") as fh:
         for k, v in kv.items():
@@ -530,6 +765,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-skills", action="store_true")
     parser.add_argument("--fail-on-error", action="store_true")
     parser.add_argument("--fail-on-warning", action="store_true")
+    parser.add_argument(
+        "--baseline-json",
+        default="",
+        help="Optional previous agent-vet-action JSON scorecard for PR regression diffing.",
+    )
+    parser.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="Exit 1 when --baseline-json comparison detects any regression.",
+    )
+    parser.add_argument(
+        "--max-token-delta",
+        type=int,
+        default=None,
+        help="Maximum allowed total token increase vs --baseline-json.",
+    )
     parser.add_argument("--format", choices=("terminal", "markdown", "json"), default="terminal")
     parser.add_argument("--sarif-output", default="", help="Optional path to write SARIF 2.1.0.")
     parser.add_argument("--json-output", default="", help="Optional path to write JSON scorecard.")
@@ -539,6 +790,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY", ""))
     parser.add_argument("--output-file", default=os.environ.get("GITHUB_OUTPUT", ""))
     args = parser.parse_args(argv)
+
+    baseline_data: dict[str, Any] | None = None
+    if args.baseline_json.strip():
+        baseline_path = Path(args.baseline_json.strip()).expanduser()
+        try:
+            raw_baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            sys.stderr.write(f"error: unable to read baseline JSON `{baseline_path}`: {exc}\n")
+            return 2
+        if not isinstance(raw_baseline, dict) or not isinstance(raw_baseline.get("checks"), list):
+            sys.stderr.write(
+                f"error: invalid baseline scorecard `{baseline_path}`: missing 'checks' array.\n"
+            )
+            return 2
+        baseline_data = raw_baseline
 
     root = Path(args.path).expanduser().resolve()
     checks: list[CheckResult] = []
@@ -618,9 +884,14 @@ def main(argv: list[str] | None = None) -> int:
         budget_exceeded=budget_exceeded,
         budget_note=budget_note,
     )
+    diff = (
+        diff_scorecards(baseline_data, card, max_token_delta=args.max_token_delta)
+        if baseline_data is not None
+        else None
+    )
 
-    md = render_scorecard_markdown(card)
-    payload_json = json.dumps(card.to_dict(), indent=2, ensure_ascii=False)
+    md = render_scorecard_markdown(card, diff=diff)
+    payload_json = json.dumps(card.to_dict(diff=diff), indent=2, ensure_ascii=False)
     if args.sarif_output:
         sarif_path = Path(args.sarif_output)
         sarif_path.parent.mkdir(parents=True, exist_ok=True)
@@ -636,18 +907,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.summary_file:
         with Path(args.summary_file).open("a", encoding="utf-8") as fh:
             fh.write(md + "\n")
-    _write_github_outputs(card, args.output_file or None)
+    _write_github_outputs(card, args.output_file or None, diff=diff)
 
     if args.format == "json":
         sys.stdout.write(payload_json + "\n")
     elif args.format == "markdown":
         sys.stdout.write(md + "\n")
     else:
-        sys.stdout.write(render_scorecard_terminal(card) + "\n")
+        sys.stdout.write(render_scorecard_terminal(card, diff=diff) + "\n")
 
     if args.fail_on_error and card.overall_status == "fail":
         return 1
     if args.fail_on_warning and card.overall_status in ("fail", "warn"):
+        return 1
+    if args.fail_on_regression and diff is not None and diff.regressed:
         return 1
     return 0
 

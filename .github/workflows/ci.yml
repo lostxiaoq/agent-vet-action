@@ -47,3 +47,22 @@ jobs:
           python3 -c "import json; d=json.load(open('agent-vet.sarif')); assert d['version']=='2.1.0' and len(d['runs'])==5, d"
           python3 -c "import json; d=json.load(open('agent-vet.json')); assert d['overall_status']=='pass' and len(d['checks'])==5, d"
           grep -q "skill-vet (lock)" agent-vet.md
+      - id: vet-diff
+        uses: ./
+        with:
+          path: examples/sample-repo
+          mcp-tools: examples/sample-repo/tools.snapshot.json
+          strict-openai: "true"
+          context-max-tokens: "8000"
+          baseline-json: agent-vet.json
+          fail-on-regression: "true"
+          max-token-delta: "0"
+          json-output: agent-vet-diff.json
+          markdown-output: agent-vet-diff.md
+          fail-on-error: "true"
+      - name: Verify PR baseline regression gate outputs
+        run: |
+          test "${{ steps.vet-diff.outputs.regression-status }}" = "clean"
+          test "${{ steps.vet-diff.outputs.token-delta }}" = "0"
+          python3 -c "import json; d=json.load(open('agent-vet-diff.json')); assert d['diff']['status']=='clean' and d['diff']['token_delta']==0, d"
+          grep -q "PR Baseline Diff — ✅ CLEAN" agent-vet-diff.md
