@@ -18,6 +18,42 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+_SARIF_SCHEMA = (
+    "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/"
+    "sarif-schema-2.1.0.json"
+)
+_TOOL_URLS: dict[str, str] = {
+    "context-doctor": "https://github.com/lostxiaoq/context-doctor",
+    "mcp-vet (audit)": "https://github.com/lostxiaoq/mcp-vet",
+    "mcp-vet (tools)": "https://github.com/lostxiaoq/mcp-vet",
+    "mcp-vet": "https://github.com/lostxiaoq/mcp-vet",
+    "skill-vet": "https://github.com/lostxiaoq/skill-vet",
+}
+
+
+@dataclass(frozen=True)
+class UnifiedFinding:
+    """Normalized finding carrying optional file location for SARIF 2.1.0 export."""
+
+    code: str
+    severity: str  # "error" | "warning" | "info"
+    title: str
+    message: str
+    suggestion: str = ""
+    path: str | None = None
+    line: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "severity": self.severity,
+            "title": self.title,
+            "message": self.message,
+            "suggestion": self.suggestion,
+            "path": self.path,
+            "line": self.line,
+        }
+
 
 @dataclass(frozen=True)
 class CheckResult:
@@ -31,6 +67,7 @@ class CheckResult:
     warnings: int = 0
     tokens: int = 0
     details: tuple[str, ...] = ()
+    findings: tuple[UnifiedFinding, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -42,6 +79,7 @@ class CheckResult:
             "warnings": self.warnings,
             "tokens": self.tokens,
             "details": list(self.details),
+            "findings": [f.to_dict() for f in self.findings],
         }
 
 
@@ -104,6 +142,19 @@ def parse_context_report(
         for d in diags[:8]
         if isinstance(d, dict)
     )
+    findings = tuple(
+        UnifiedFinding(
+            code=str(d.get("code", "CD000")),
+            severity=str(d.get("severity", "warning")).lower(),
+            title=str(d.get("title", d.get("code", "context-doctor finding"))),
+            message=str(d.get("message", "")),
+            suggestion=str(d.get("suggestion", "")),
+            path=str(d["path"]) if isinstance(d.get("path"), str) else None,
+            line=int(d["line"]) if isinstance(d.get("line"), int) else None,
+        )
+        for d in diags
+        if isinstance(d, dict)
+    )
     status = "fail" if (errors > 0 or budget_exceeded) else ("warn" if warnings > 0 else "pass")
     headline = f"Grade {grade} ({score}/100), ~{tokens:,} startup tok"
     return (
@@ -116,6 +167,7 @@ def parse_context_report(
             warnings=warnings,
             tokens=tokens,
             details=details,
+            findings=findings,
         ),
         budget_exceeded,
         budget_note,
@@ -142,6 +194,18 @@ def parse_mcp_audit_report(data: dict[str, Any]) -> CheckResult:
         f"[{str(f.get('severity', '')).upper()}] `{f.get('code')}`: {f.get('message')}"
         for f in all_f[:8]
     )
+    source_path = str(data.get("source")) if isinstance(data.get("source"), str) else ".mcp.json"
+    findings = tuple(
+        UnifiedFinding(
+            code=str(f.get("code", "MC000")),
+            severity=str(f.get("severity", "warning")).lower(),
+            title=str(f.get("title", f.get("code", "mcp-vet finding"))),
+            message=str(f.get("message", "")),
+            suggestion=str(f.get("suggestion", "")),
+            path=source_path,
+        )
+        for f in all_f
+    )
     return CheckResult(
         tool="mcp-vet (audit)",
         status=status,
@@ -151,6 +215,7 @@ def parse_mcp_audit_report(data: dict[str, Any]) -> CheckResult:
         warnings=warnings,
         tokens=tokens,
         details=details,
+        findings=findings,
     )
 
 
@@ -169,6 +234,18 @@ def parse_mcp_tools_report(data: dict[str, Any]) -> CheckResult:
         f"[{str(f.get('severity', '')).upper()}] `{f.get('code')}`: {f.get('message')}"
         for f in findings[:8]
     )
+    source_path = str(data.get("source")) if isinstance(data.get("source"), str) else None
+    norm_findings = tuple(
+        UnifiedFinding(
+            code=str(f.get("code", "MV000")),
+            severity=str(f.get("severity", "warning")).lower(),
+            title=str(f.get("title", f.get("code", "mcp-vet finding"))),
+            message=str(f.get("message", "")),
+            suggestion=str(f.get("suggestion", "")),
+            path=source_path,
+        )
+        for f in findings
+    )
     return CheckResult(
         tool="mcp-vet (tools)",
         status=status,
@@ -178,6 +255,7 @@ def parse_mcp_tools_report(data: dict[str, Any]) -> CheckResult:
         warnings=warnings,
         tokens=tokens,
         details=details,
+        findings=norm_findings,
     )
 
 
@@ -204,6 +282,18 @@ def parse_skill_report(data: dict[str, Any]) -> CheckResult:
         f"[{str(f.get('severity', '')).upper()}] `{f.get('code')}`: {f.get('message')}"
         for f in findings[:8]
     )
+    norm_findings = tuple(
+        UnifiedFinding(
+            code=str(f.get("code", "SV000")),
+            severity=str(f.get("severity", "warning")).lower(),
+            title=str(f.get("title", f.get("code", "skill-vet finding"))),
+            message=str(f.get("message", "")),
+            suggestion=str(f.get("suggestion", "")),
+            path=str(f["path"]) if isinstance(f.get("path"), str) else None,
+            line=int(f["line"]) if isinstance(f.get("line"), int) else None,
+        )
+        for f in findings
+    )
     return CheckResult(
         tool="skill-vet",
         status=status,
@@ -213,6 +303,7 @@ def parse_skill_report(data: dict[str, Any]) -> CheckResult:
         warnings=warnings,
         tokens=tokens,
         details=details,
+        findings=norm_findings,
     )
 
 
@@ -270,6 +361,64 @@ def render_scorecard_terminal(card: UnifiedScorecard) -> str:
     if card.budget_exceeded and card.budget_note:
         lines.append(f"\nBudget exceeded: {card.budget_note}")
     return "\n".join(lines)
+
+
+def build_unified_sarif(card: UnifiedScorecard, version: str = "1.1.0") -> dict[str, Any]:
+    """Build a multi-run SARIF 2.1.0 payload ready for GitHub Code Scanning upload."""
+    lvl_map = {"error": "error", "warning": "warning", "info": "note"}
+    runs: list[dict[str, Any]] = []
+    for check in card.checks:
+        if check.status == "skipped":
+            continue
+        rules_map: dict[str, dict[str, Any]] = {}
+        results: list[dict[str, Any]] = []
+        for f in check.findings:
+            level = lvl_map.get(f.severity, "warning")
+            if f.code not in rules_map:
+                rules_map[f.code] = {
+                    "id": f.code,
+                    "name": f.code,
+                    "shortDescription": {"text": f.title},
+                    "help": {"text": f.suggestion or f.title},
+                    "defaultConfiguration": {"level": level},
+                }
+            msg_text = f"{f.message} Fix: {f.suggestion}" if f.suggestion else f.message
+            entry: dict[str, Any] = {
+                "ruleId": f.code,
+                "level": level,
+                "message": {"text": msg_text},
+            }
+            if f.path:
+                phys: dict[str, Any] = {"artifactLocation": {"uri": f.path}}
+                if f.line and f.line > 0:
+                    phys["region"] = {"startLine": f.line}
+                entry["locations"] = [{"physicalLocation": phys}]
+            results.append(entry)
+        runs.append(
+            {
+                "tool": {
+                    "driver": {
+                        "name": check.tool,
+                        "version": version,
+                        "informationUri": _TOOL_URLS.get(
+                            check.tool, "https://github.com/lostxiaoq/agent-vet-action"
+                        ),
+                        "rules": list(rules_map.values()),
+                    }
+                },
+                "results": results,
+            }
+        )
+    return {
+        "$schema": _SARIF_SCHEMA,
+        "version": "2.1.0",
+        "runs": runs,
+    }
+
+
+def render_scorecard_sarif(card: UnifiedScorecard, version: str = "1.1.0") -> str:
+    """Serialize unified SARIF 2.1.0 payload to formatted JSON."""
+    return json.dumps(build_unified_sarif(card, version=version), indent=2, ensure_ascii=False)
 
 
 def _run_json_cmd(cmd: list[str]) -> dict[str, Any]:
@@ -331,6 +480,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fail-on-error", action="store_true")
     parser.add_argument("--fail-on-warning", action="store_true")
     parser.add_argument("--format", choices=("terminal", "markdown", "json"), default="terminal")
+    parser.add_argument("--sarif-output", default="", help="Optional path to write SARIF 2.1.0.")
     parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY", ""))
     parser.add_argument("--output-file", default=os.environ.get("GITHUB_OUTPUT", ""))
     args = parser.parse_args(argv)
@@ -396,6 +546,10 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     md = render_scorecard_markdown(card)
+    if args.sarif_output:
+        sarif_path = Path(args.sarif_output)
+        sarif_path.parent.mkdir(parents=True, exist_ok=True)
+        sarif_path.write_text(render_scorecard_sarif(card) + "\n", encoding="utf-8")
     if args.summary_file:
         with Path(args.summary_file).open("a", encoding="utf-8") as fh:
             fh.write(md + "\n")

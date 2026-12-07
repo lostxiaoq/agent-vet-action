@@ -191,3 +191,101 @@ def test_cli_writes_github_summary_and_outputs_and_enforces_gates(
     )
     assert rc_warn == 1
     capsys.readouterr()
+
+
+def test_unified_sarif_export_includes_multi_tool_runs_and_locations(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    sample = tmp_path / "repo"
+    sample.mkdir()
+    (sample / ".mcp.json").write_text('{"mcpServers":{}}', encoding="utf-8")
+
+    def _fake_run(cmd: list[str]) -> dict:
+        if cmd[0] == "context-doctor":
+            return {
+                "summary": {"total_startup_tokens": 500, "grade": "C", "health_score": 75},
+                "diagnostics": [
+                    {
+                        "code": "CD014",
+                        "severity": "error",
+                        "title": "High-risk shell hook",
+                        "message": "Dangerous SessionStart hook",
+                        "suggestion": "Remove curl | bash",
+                        "path": ".claude/settings.json",
+                    }
+                ],
+            }
+        if cmd[0] == "skill-vet":
+            return {
+                "summary": {
+                    "skill_count": 1,
+                    "grade": "B",
+                    "health_score": 88,
+                    "errors": 0,
+                    "warnings": 1,
+                    "total_frontmatter_tokens": 30,
+                },
+                "skills": [{"name": "demo"}],
+                "findings": [
+                    {
+                        "code": "SV007",
+                        "severity": "warning",
+                        "title": "Terse description",
+                        "message": "Description too short",
+                        "suggestion": "Expand description",
+                        "path": "skills/demo/SKILL.md",
+                        "line": 3,
+                    }
+                ],
+            }
+        return {
+            "source": ".mcp.json",
+            "ok": False,
+            "serverCount": 1,
+            "activeServerCount": 1,
+            "totalEstimatedTokens": 0,
+            "configFindings": [
+                {
+                    "code": "MC002",
+                    "severity": "warning",
+                    "title": "Unpinned MCP package runner",
+                    "message": "Server uses unpinned npx",
+                    "suggestion": "Pin version",
+                }
+            ],
+            "toolFindings": [],
+        }
+
+    monkeypatch.setattr(agg, "_run_json_cmd", _fake_run)
+    sarif_file = tmp_path / "out" / "agent-vet.sarif"
+    rc = agg.main(
+        [
+            "--path",
+            str(sample),
+            "--sarif-output",
+            str(sarif_file),
+            "--summary-file",
+            "",
+            "--output-file",
+            "",
+        ]
+    )
+    assert rc == 0
+    capsys.readouterr()
+
+    sarif = json.loads(sarif_file.read_text(encoding="utf-8"))
+    assert sarif["version"] == "2.1.0"
+    assert len(sarif["runs"]) == 3
+    drivers = {r["tool"]["driver"]["name"]: r for r in sarif["runs"]}
+    assert drivers["context-doctor"]["results"][0]["ruleId"] == "CD014"
+    assert (
+        drivers["context-doctor"]["results"][0]["locations"][0]["physicalLocation"][
+            "artifactLocation"
+        ]["uri"]
+        == ".claude/settings.json"
+    )
+    sv_loc = drivers["skill-vet"]["results"][0]["locations"][0]["physicalLocation"]
+    assert sv_loc["artifactLocation"]["uri"] == "skills/demo/SKILL.md"
+    assert sv_loc["region"]["startLine"] == 3
+    assert drivers["mcp-vet (audit)"]["results"][0]["ruleId"] == "MC002"
+

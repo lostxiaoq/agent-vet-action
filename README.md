@@ -24,16 +24,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: lostxiaoq/agent-vet-action@v1.0.0
+      - uses: lostxiaoq/agent-vet-action@v1
         with:
           context-max-tokens: 8000
+          sarif-output: agent-vet.sarif
           fail-on-error: "true"
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: agent-vet.sarif
 ```
 
 ### With MCP `tools/list` Snapshot & OpenAI Strict Mode
 
 ```yaml
-- uses: lostxiaoq/agent-vet-action@v1.0.0
+- uses: lostxiaoq/agent-vet-action@v1.1.0
   with:
     path: .
     context-max-tokens: 8000
@@ -56,6 +61,7 @@ jobs:
 | `skills-path` | `""` | Optional custom directory for Agent Skills (defaults to `path`) |
 | `fail-on-error` | `"true"` | Fail workflow on any ERROR finding or token budget overrun |
 | `fail-on-warning` | `"false"` | Fail workflow on WARNING findings |
+| `sarif-output` | `""` | Optional path to write a unified multi-run SARIF 2.1.0 file for GitHub Code Scanning |
 | `context-doctor-ref` | `v1.1.0` | Pinned git ref of `lostxiaoq/context-doctor` |
 | `mcp-vet-ref` | `v1.0.0` | Pinned git ref of `lostxiaoq/mcp-vet` |
 | `skill-vet-ref` | `v1.0.0` | Pinned git ref of `lostxiaoq/skill-vet` |

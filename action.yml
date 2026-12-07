@@ -38,6 +38,10 @@ inputs:
     description: "Fail the workflow if any tool reports WARNING findings."
     required: false
     default: "false"
+  sarif-output:
+    description: "Optional file path to write a unified SARIF 2.1.0 report for GitHub Code Scanning."
+    required: false
+    default: ""
   context-doctor-ref:
     description: "Git ref of lostxiaoq/context-doctor to run."
     required: false
@@ -142,5 +146,8 @@ runs:
         fi
         if [ "${{ inputs.fail-on-warning }}" = "true" ]; then
           ARGS+=(--fail-on-warning)
+        fi
+        if [ -n "${{ inputs.sarif-output }}" ]; then
+          ARGS+=(--sarif-output "${{ inputs.sarif-output }}")
         fi
         python3 "${{ github.action_path }}/scripts/aggregate.py" "${ARGS[@]}"

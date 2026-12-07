@@ -28,9 +28,10 @@ jobs:
           mcp-tools: examples/sample-repo/tools.snapshot.json
           strict-openai: "true"
           context-max-tokens: "8000"
+          sarif-output: agent-vet.sarif
           fail-on-error: "true"
           fail-on-warning: "true"
-      - name: Verify action outputs
+      - name: Verify action outputs & SARIF 2.1.0
         run: |
           echo "overall=${{ steps.vet.outputs.overall-status }}"
           echo "context=${{ steps.vet.outputs.context-grade }} (${{ steps.vet.outputs.context-tokens }} tok)"
@@ -40,3 +41,4 @@ jobs:
           test "${{ steps.vet.outputs.context-grade }}" = "A"
           test "${{ steps.vet.outputs.mcp-status }}" = "pass"
           test "${{ steps.vet.outputs.skills-grade }}" = "A"
+          python3 -c "import json; d=json.load(open('agent-vet.sarif')); assert d['version']=='2.1.0' and len(d['runs'])==4, d"

@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.0] - 2026-12-07
+
+### Added
+- **Unified Multi-Run SARIF 2.1.0 Export (`sarif-output` / `--sarif-output`)**: Combines findings from `context-doctor`, `mcp-vet` (`audit` & `check`), and `skill-vet` into a single valid SARIF 2.1.0 file preserving rule IDs, severities, file URIs, and line numbers for one-step `github/codeql-action/upload-sarif@v3` Code Scanning integration.
+
 ## [1.0.0] - 2026-12-07
 
 ### Added
