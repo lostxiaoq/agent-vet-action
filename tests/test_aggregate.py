@@ -289,3 +289,96 @@ def test_unified_sarif_export_includes_multi_tool_runs_and_locations(
     assert sv_loc["region"]["startLine"] == 3
     assert drivers["mcp-vet (audit)"]["results"][0]["ruleId"] == "MC002"
 
+
+def test_skills_lockfile_auto_detection_drift_and_file_outputs(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    sample = tmp_path / "repo"
+    sample.mkdir()
+    (sample / "skills.lock.json").write_text('{"schema_version":1,"skills":[]}', encoding="utf-8")
+
+    def _fake_run(cmd: list[str]) -> dict:
+        if cmd[0] == "context-doctor":
+            return {
+                "summary": {"total_startup_tokens": 400, "grade": "A", "health_score": 100},
+                "diagnostics": [],
+            }
+        if cmd[:2] == ["skill-vet", "check"]:
+            return {
+                "summary": {
+                    "skill_count": 1,
+                    "grade": "A",
+                    "health_score": 100,
+                    "errors": 0,
+                    "warnings": 0,
+                    "total_frontmatter_tokens": 25,
+                },
+                "skills": [{"name": "demo"}],
+                "findings": [],
+            }
+        if cmd[:2] == ["skill-vet", "verify"]:
+            return {
+                "ok": False,
+                "expected_skills": 1,
+                "actual_skills": 1,
+                "drift_count": 1,
+                "drifts": [
+                    {
+                        "kind": "modified",
+                        "skill": "demo",
+                        "path": "skills/demo/scripts/run.py",
+                        "detail": "SHA-256 mismatch",
+                    }
+                ],
+            }
+        raise AssertionError(f"Unexpected cmd: {cmd}")
+
+    monkeypatch.setattr(agg, "_run_json_cmd", _fake_run)
+    out_json = tmp_path / "artifacts" / "scorecard.json"
+    out_md = tmp_path / "artifacts" / "scorecard.md"
+    out_sarif = tmp_path / "artifacts" / "scorecard.sarif"
+    gh_out = tmp_path / "gh_output.txt"
+
+    rc = agg.main(
+        [
+            "--path",
+            str(sample),
+            "--fail-on-error",
+            "--json-output",
+            str(out_json),
+            "--markdown-output",
+            str(out_md),
+            "--sarif-output",
+            str(out_sarif),
+            "--summary-file",
+            "",
+            "--output-file",
+            str(gh_out),
+        ]
+    )
+    assert rc == 1
+    capsys.readouterr()
+
+    card = json.loads(out_json.read_text(encoding="utf-8"))
+    assert card["overall_status"] == "fail"
+    assert card["total_errors"] == 1
+    assert any(c["tool"] == "skill-vet (lock)" and c["status"] == "fail" for c in card["checks"])
+
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "`skill-vet (lock)`" in md_text and "SVLOCK" in md_text
+
+    sarif = json.loads(out_sarif.read_text(encoding="utf-8"))
+    drivers = {r["tool"]["driver"]["name"]: r for r in sarif["runs"]}
+    assert drivers["skill-vet (lock)"]["results"][0]["ruleId"] == "SVLOCK"
+    assert (
+        drivers["skill-vet (lock)"]["results"][0]["locations"][0]["physicalLocation"][
+            "artifactLocation"
+        ]["uri"]
+        == "skills/demo/scripts/run.py"
+    )
+
+    gh_kv = gh_out.read_text(encoding="utf-8")
+    assert "lock-status=fail" in gh_kv
+    assert "overall-status=fail" in gh_kv
+
+

@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "skills": [
+    {
+      "name": "release-check",
+      "path": "skills/release-check/SKILL.md",
+      "tree_sha256": "09c5c3e35b5928df5b86e75f31ba0f07f6a23267d821696b429043d6cee279cc",
+      "files": {
+        "SKILL.md": "72db912ecb376c7f4655f3e66e97277bcc0db35f08c89bacbcf6a1d4cb40bac6"
+      }
+    }
+  ]
+}

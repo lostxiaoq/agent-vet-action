@@ -28,6 +28,7 @@ _TOOL_URLS: dict[str, str] = {
     "mcp-vet (tools)": "https://github.com/lostxiaoq/mcp-vet",
     "mcp-vet": "https://github.com/lostxiaoq/mcp-vet",
     "skill-vet": "https://github.com/lostxiaoq/skill-vet",
+    "skill-vet (lock)": "https://github.com/lostxiaoq/skill-vet",
 }
 
 
@@ -307,6 +308,53 @@ def parse_skill_report(data: dict[str, Any]) -> CheckResult:
     )
 
 
+def parse_skill_lock_report(data: dict[str, Any]) -> CheckResult:
+    """Normalize `skill-vet verify --format json` SHA-256 integrity output."""
+    drifts = [d for d in (data.get("drifts") or []) if isinstance(d, dict)]
+    drift_count = int(data.get("drift_count", len(drifts)))
+    ok = bool(data.get("ok", drift_count == 0))
+    expected = int(data.get("expected_skills", 0))
+    actual = int(data.get("actual_skills", expected))
+    errors = drift_count if not ok else 0
+    status = "pass" if ok else "fail"
+    grade = "PASS" if ok else "FAIL"
+    headline = (
+        f"{actual} skill(s) verified (SHA-256 lock clean)"
+        if ok
+        else f"{drift_count} supply-chain drift(s) vs skills.lock.json ({actual}/{expected} skills)"
+    )
+    details = tuple(
+        f"[ERROR] `SVLOCK` ({d.get('kind', 'drift')}): "
+        f"`{d.get('path', '')}` — {d.get('detail', '')}"
+        for d in drifts[:8]
+    )
+    findings = tuple(
+        UnifiedFinding(
+            code="SVLOCK",
+            severity="error",
+            title="Agent Skill SHA-256 lockfile drift",
+            message=(
+                f"Skill `{d.get('skill', 'unknown')}` ({d.get('kind', 'drift')}): "
+                f"{d.get('detail', 'hash mismatch')}"
+            ),
+            suggestion="Review the diff carefully; run `skill-vet lock` if the change is trusted.",
+            path=str(d["path"]) if isinstance(d.get("path"), str) else None,
+        )
+        for d in drifts
+    )
+    return CheckResult(
+        tool="skill-vet (lock)",
+        status=status,
+        grade=grade,
+        headline=headline,
+        errors=errors,
+        warnings=0,
+        tokens=0,
+        details=details,
+        findings=findings,
+    )
+
+
 def render_scorecard_markdown(card: UnifiedScorecard) -> str:
     """Render a GitHub Step Summary Markdown table for all executed tools."""
     icon_map = {"pass": "✅ PASS", "warn": "⚠️ WARN", "fail": "❌ FAIL", "skipped": "⏭️ SKIP"}
@@ -363,7 +411,7 @@ def render_scorecard_terminal(card: UnifiedScorecard) -> str:
     return "\n".join(lines)
 
 
-def build_unified_sarif(card: UnifiedScorecard, version: str = "1.1.0") -> dict[str, Any]:
+def build_unified_sarif(card: UnifiedScorecard, version: str = "1.2.0") -> dict[str, Any]:
     """Build a multi-run SARIF 2.1.0 payload ready for GitHub Code Scanning upload."""
     lvl_map = {"error": "error", "warning": "warning", "info": "note"}
     runs: list[dict[str, Any]] = []
@@ -416,7 +464,7 @@ def build_unified_sarif(card: UnifiedScorecard, version: str = "1.1.0") -> dict[
     }
 
 
-def render_scorecard_sarif(card: UnifiedScorecard, version: str = "1.1.0") -> str:
+def render_scorecard_sarif(card: UnifiedScorecard, version: str = "1.2.0") -> str:
     """Serialize unified SARIF 2.1.0 payload to formatted JSON."""
     return json.dumps(build_unified_sarif(card, version=version), indent=2, ensure_ascii=False)
 
@@ -441,6 +489,7 @@ def _write_github_outputs(card: UnifiedScorecard, output_file: str | None) -> No
     by_tool = {c.tool: c for c in card.checks}
     ctx = by_tool.get("context-doctor")
     sk = by_tool.get("skill-vet")
+    sk_lock = by_tool.get("skill-vet (lock)")
     mcp_checks = [c for c in card.checks if c.tool.startswith("mcp-vet")]
     mcp_status = (
         "fail"
@@ -455,6 +504,7 @@ def _write_github_outputs(card: UnifiedScorecard, output_file: str | None) -> No
         "context-tokens": str(ctx.tokens if ctx else 0),
         "mcp-status": mcp_status,
         "skills-grade": sk.grade if sk else "-",
+        "lock-status": sk_lock.status if sk_lock else "skipped",
         "total-errors": str(card.total_errors),
         "total-warnings": str(card.total_warnings),
     }
@@ -475,12 +525,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mcp-vet-bin", default="", help="Path to built mcp-vet dist/cli.js.")
     parser.add_argument("--strict-openai", action="store_true")
     parser.add_argument("--skills-path", default="", help="Skills path (defaults to --path).")
+    parser.add_argument("--skills-lock", default="", help="Optional skills.lock.json path.")
     parser.add_argument("--skip-context", action="store_true")
     parser.add_argument("--skip-skills", action="store_true")
     parser.add_argument("--fail-on-error", action="store_true")
     parser.add_argument("--fail-on-warning", action="store_true")
     parser.add_argument("--format", choices=("terminal", "markdown", "json"), default="terminal")
     parser.add_argument("--sarif-output", default="", help="Optional path to write SARIF 2.1.0.")
+    parser.add_argument("--json-output", default="", help="Optional path to write JSON scorecard.")
+    parser.add_argument(
+        "--markdown-output", default="", help="Optional path to write Markdown scorecard."
+    )
     parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY", ""))
     parser.add_argument("--output-file", default=os.environ.get("GITHUB_OUTPUT", ""))
     args = parser.parse_args(argv)
@@ -532,11 +587,30 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
 
-    # 3) skill-vet
+    # 3) skill-vet (security/quality scan + optional SHA-256 lockfile verification)
     if not args.skip_skills:
         sk_target = Path(args.skills_path).expanduser().resolve() if args.skills_path else root
         sk_json = _run_json_cmd(["skill-vet", "check", str(sk_target), "--format", "json"])
         checks.append(parse_skill_report(sk_json))
+
+        lock_path_str = args.skills_lock.strip()
+        if not lock_path_str:
+            default_lock = sk_target / "skills.lock.json"
+            if default_lock.is_file():
+                lock_path_str = str(default_lock)
+        if lock_path_str:
+            lock_json = _run_json_cmd(
+                [
+                    "skill-vet",
+                    "verify",
+                    str(sk_target),
+                    "--lock",
+                    lock_path_str,
+                    "--format",
+                    "json",
+                ]
+            )
+            checks.append(parse_skill_lock_report(lock_json))
 
     card = UnifiedScorecard(
         target=str(root),
@@ -546,17 +620,26 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     md = render_scorecard_markdown(card)
+    payload_json = json.dumps(card.to_dict(), indent=2, ensure_ascii=False)
     if args.sarif_output:
         sarif_path = Path(args.sarif_output)
         sarif_path.parent.mkdir(parents=True, exist_ok=True)
         sarif_path.write_text(render_scorecard_sarif(card) + "\n", encoding="utf-8")
+    if args.json_output:
+        json_path = Path(args.json_output)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(payload_json + "\n", encoding="utf-8")
+    if args.markdown_output:
+        md_path = Path(args.markdown_output)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(md + "\n", encoding="utf-8")
     if args.summary_file:
         with Path(args.summary_file).open("a", encoding="utf-8") as fh:
             fh.write(md + "\n")
     _write_github_outputs(card, args.output_file or None)
 
     if args.format == "json":
-        sys.stdout.write(json.dumps(card.to_dict(), indent=2, ensure_ascii=False) + "\n")
+        sys.stdout.write(payload_json + "\n")
     elif args.format == "markdown":
         sys.stdout.write(md + "\n")
     else:

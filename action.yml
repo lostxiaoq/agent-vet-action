@@ -30,6 +30,10 @@ inputs:
     description: "Optional path to Agent Skills directory (defaults to `path`)."
     required: false
     default: ""
+  skills-lock:
+    description: "Optional path to skills.lock.json (auto-detected under skills-path if present)."
+    required: false
+    default: ""
   fail-on-error:
     description: "Fail the workflow if any tool reports ERROR findings or exceeds token budget."
     required: false
@@ -42,6 +46,14 @@ inputs:
     description: "Optional file path to write a unified SARIF 2.1.0 report for GitHub Code Scanning."
     required: false
     default: ""
+  json-output:
+    description: "Optional file path to write the unified JSON scorecard."
+    required: false
+    default: ""
+  markdown-output:
+    description: "Optional file path to write the unified Markdown scorecard (e.g. for PR comments)."
+    required: false
+    default: ""
   context-doctor-ref:
     description: "Git ref of lostxiaoq/context-doctor to run."
     required: false
@@ -49,11 +61,11 @@ inputs:
   mcp-vet-ref:
     description: "Git ref of lostxiaoq/mcp-vet to run."
     required: false
-    default: "v1.0.0"
+    default: "v1.1.0"
   skill-vet-ref:
     description: "Git ref of lostxiaoq/skill-vet to run."
     required: false
-    default: "v1.0.0"
+    default: "v1.1.0"
 
 outputs:
   overall-status:
@@ -71,6 +83,9 @@ outputs:
   skills-grade:
     description: "skill-vet grade (A–F or - if no skills found)."
     value: ${{ steps.run.outputs.skills-grade }}
+  lock-status:
+    description: "skill-vet SHA-256 lockfile verification status (pass, fail, or skipped)."
+    value: ${{ steps.run.outputs.lock-status }}
   total-errors:
     description: "Combined ERROR count across all tools."
     value: ${{ steps.run.outputs.total-errors }}
@@ -141,6 +156,9 @@ runs:
         if [ -n "${{ inputs.skills-path }}" ]; then
           ARGS+=(--skills-path "${{ inputs.skills-path }}")
         fi
+        if [ -n "${{ inputs.skills-lock }}" ]; then
+          ARGS+=(--skills-lock "${{ inputs.skills-lock }}")
+        fi
         if [ "${{ inputs.fail-on-error }}" = "true" ]; then
           ARGS+=(--fail-on-error)
         fi
@@ -149,5 +167,11 @@ runs:
         fi
         if [ -n "${{ inputs.sarif-output }}" ]; then
           ARGS+=(--sarif-output "${{ inputs.sarif-output }}")
+        fi
+        if [ -n "${{ inputs.json-output }}" ]; then
+          ARGS+=(--json-output "${{ inputs.json-output }}")
+        fi
+        if [ -n "${{ inputs.markdown-output }}" ]; then
+          ARGS+=(--markdown-output "${{ inputs.markdown-output }}")
         fi
         python3 "${{ github.action_path }}/scripts/aggregate.py" "${ARGS[@]}"

@@ -29,16 +29,21 @@ jobs:
           strict-openai: "true"
           context-max-tokens: "8000"
           sarif-output: agent-vet.sarif
+          json-output: agent-vet.json
+          markdown-output: agent-vet.md
           fail-on-error: "true"
           fail-on-warning: "true"
-      - name: Verify action outputs & SARIF 2.1.0
+      - name: Verify action outputs, lockfile gate & SARIF 2.1.0
         run: |
           echo "overall=${{ steps.vet.outputs.overall-status }}"
           echo "context=${{ steps.vet.outputs.context-grade }} (${{ steps.vet.outputs.context-tokens }} tok)"
           echo "mcp=${{ steps.vet.outputs.mcp-status }}"
-          echo "skills=${{ steps.vet.outputs.skills-grade }}"
+          echo "skills=${{ steps.vet.outputs.skills-grade }} (lock=${{ steps.vet.outputs.lock-status }})"
           test "${{ steps.vet.outputs.overall-status }}" = "pass"
           test "${{ steps.vet.outputs.context-grade }}" = "A"
           test "${{ steps.vet.outputs.mcp-status }}" = "pass"
           test "${{ steps.vet.outputs.skills-grade }}" = "A"
-          python3 -c "import json; d=json.load(open('agent-vet.sarif')); assert d['version']=='2.1.0' and len(d['runs'])==4, d"
+          test "${{ steps.vet.outputs.lock-status }}" = "pass"
+          python3 -c "import json; d=json.load(open('agent-vet.sarif')); assert d['version']=='2.1.0' and len(d['runs'])==5, d"
+          python3 -c "import json; d=json.load(open('agent-vet.json')); assert d['overall_status']=='pass' and len(d['checks'])==5, d"
+          grep -q "skill-vet (lock)" agent-vet.md
