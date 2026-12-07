@@ -1,0 +1,23 @@
+{
+  "tools": [
+    {
+      "name": "search_docs",
+      "description": "Search indexed documentation pages by keyword and return matching excerpts.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Keyword or phrase to search."
+          }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      }
+    }
+  ]
+}

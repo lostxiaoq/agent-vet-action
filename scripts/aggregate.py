@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Unified scorecard orchestrator & Markdown renderer for lostxiaoq/agent-vet-action.
+
+Zero external dependencies (Python 3.10+ stdlib only). Aggregates JSON reports from:
+- context-doctor (CLAUDE.md / AGENTS.md / Cursor rules / project hooks & permissions)
+- mcp-vet (multi-server .mcp.json audit and/or tools/list schema vetting)
+- skill-vet (Agent Skills SKILL.md & bundled scripts security audit)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """Normalized summary for one tool in the unified AI Agent DevTools scorecard."""
+
+    tool: str
+    status: str  # "pass" | "warn" | "fail" | "skipped"
+    grade: str  # "A".."F" or "PASS"/"FAIL"/"-"
+    headline: str
+    errors: int = 0
+    warnings: int = 0
+    tokens: int = 0
+    details: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tool": self.tool,
+            "status": self.status,
+            "grade": self.grade,
+            "headline": self.headline,
+            "errors": self.errors,
+            "warnings": self.warnings,
+            "tokens": self.tokens,
+            "details": list(self.details),
+        }
+
+
+@dataclass(frozen=True)
+class UnifiedScorecard:
+    """Combined scorecard across context-doctor, mcp-vet, and skill-vet."""
+
+    target: str
+    checks: tuple[CheckResult, ...]
+    budget_exceeded: bool = False
+    budget_note: str = ""
+
+    @property
+    def total_errors(self) -> int:
+        return sum(c.errors for c in self.checks)
+
+    @property
+    def total_warnings(self) -> int:
+        return sum(c.warnings for c in self.checks)
+
+    @property
+    def overall_status(self) -> str:
+        if self.budget_exceeded or any(c.status == "fail" for c in self.checks):
+            return "fail"
+        if any(c.status == "warn" for c in self.checks):
+            return "warn"
+        return "pass"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "target": self.target,
+            "overall_status": self.overall_status,
+            "total_errors": self.total_errors,
+            "total_warnings": self.total_warnings,
+            "budget_exceeded": self.budget_exceeded,
+            "budget_note": self.budget_note,
+            "checks": [c.to_dict() for c in self.checks],
+        }
+
+
+def parse_context_report(
+    data: dict[str, Any], *, max_tokens: int | None = None
+) -> tuple[CheckResult, bool, str]:
+    """Normalize `context-doctor scan --format json` output."""
+    summary = data.get("summary") if isinstance(data.get("summary"), dict) else data
+    tokens = int(summary.get("total_startup_tokens", 0))
+    grade = str(summary.get("grade", "A"))
+    score = int(summary.get("health_score", 100))
+    diags = data.get("diagnostics") or []
+    errors = sum(1 for d in diags if isinstance(d, dict) and d.get("severity") == "error")
+    warnings = sum(1 for d in diags if isinstance(d, dict) and d.get("severity") == "warning")
+    budget_exceeded = bool(max_tokens is not None and max_tokens > 0 and tokens > max_tokens)
+    budget_note = (
+        f"Startup tokens (~{tokens:,}) exceed max budget ({max_tokens:,})."
+        if budget_exceeded
+        else ""
+    )
+    details = tuple(
+        f"[{str(d.get('severity', '')).upper()}] `{d.get('code')}`: {d.get('message')}"
+        for d in diags[:8]
+        if isinstance(d, dict)
+    )
+    status = "fail" if (errors > 0 or budget_exceeded) else ("warn" if warnings > 0 else "pass")
+    headline = f"Grade {grade} ({score}/100), ~{tokens:,} startup tok"
+    return (
+        CheckResult(
+            tool="context-doctor",
+            status=status,
+            grade=grade,
+            headline=headline,
+            errors=errors,
+            warnings=warnings,
+            tokens=tokens,
+            details=details,
+        ),
+        budget_exceeded,
+        budget_note,
+    )
+
+
+def parse_mcp_audit_report(data: dict[str, Any]) -> CheckResult:
+    """Normalize `mcp-vet audit --format json` output."""
+    cfg_findings = data.get("configFindings") or []
+    tool_findings = data.get("toolFindings") or []
+    all_f = [f for f in (*cfg_findings, *tool_findings) if isinstance(f, dict)]
+    errors = sum(1 for f in all_f if f.get("severity") == "error")
+    warnings = sum(1 for f in all_f if f.get("severity") == "warning")
+    active = int(data.get("activeServerCount", 0))
+    total = int(data.get("serverCount", 0))
+    tokens = int(data.get("totalEstimatedTokens", 0))
+    ok = bool(data.get("ok", errors == 0))
+    status = "fail" if (not ok or errors > 0) else ("warn" if warnings > 0 else "pass")
+    grade = "PASS" if ok else "FAIL"
+    headline = f"{active}/{total} active server(s)" + (
+        f", ~{tokens:,} probed tok" if tokens > 0 else " (static config audit)"
+    )
+    details = tuple(
+        f"[{str(f.get('severity', '')).upper()}] `{f.get('code')}`: {f.get('message')}"
+        for f in all_f[:8]
+    )
+    return CheckResult(
+        tool="mcp-vet (audit)",
+        status=status,
+        grade=grade,
+        headline=headline,
+        errors=errors,
+        warnings=warnings,
+        tokens=tokens,
+        details=details,
+    )
+
+
+def parse_mcp_tools_report(data: dict[str, Any]) -> CheckResult:
+    """Normalize `mcp-vet check --format json` output."""
+    findings = [f for f in (data.get("findings") or []) if isinstance(f, dict)]
+    errors = sum(1 for f in findings if f.get("severity") == "error")
+    warnings = sum(1 for f in findings if f.get("severity") == "warning")
+    grade = str(data.get("grade", "A"))
+    score = int(data.get("score", 100))
+    tool_count = int(data.get("toolCount", 0))
+    tokens = int(data.get("totalEstimatedTokens", 0))
+    status = "fail" if errors > 0 else ("warn" if warnings > 0 else "pass")
+    headline = f"Grade {grade} ({score}/100), {tool_count} tool(s), ~{tokens:,} tok"
+    details = tuple(
+        f"[{str(f.get('severity', '')).upper()}] `{f.get('code')}`: {f.get('message')}"
+        for f in findings[:8]
+    )
+    return CheckResult(
+        tool="mcp-vet (tools)",
+        status=status,
+        grade=grade,
+        headline=headline,
+        errors=errors,
+        warnings=warnings,
+        tokens=tokens,
+        details=details,
+    )
+
+
+def parse_skill_report(data: dict[str, Any]) -> CheckResult:
+    """Normalize `skill-vet check --format json` output."""
+    summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
+    skill_count = int(summary.get("skill_count", len(data.get("skills") or [])))
+    if skill_count == 0:
+        return CheckResult(
+            tool="skill-vet",
+            status="skipped",
+            grade="-",
+            headline="No SKILL.md files found",
+        )
+    grade = str(summary.get("grade", "A"))
+    score = int(summary.get("health_score", 100))
+    errors = int(summary.get("errors", 0))
+    warnings = int(summary.get("warnings", 0))
+    tokens = int(summary.get("total_frontmatter_tokens", 0))
+    findings = [f for f in (data.get("findings") or []) if isinstance(f, dict)]
+    status = "fail" if errors > 0 else ("warn" if warnings > 0 else "pass")
+    headline = f"Grade {grade} ({score}/100), {skill_count} skill(s), ~{tokens:,} desc tok"
+    details = tuple(
+        f"[{str(f.get('severity', '')).upper()}] `{f.get('code')}`: {f.get('message')}"
+        for f in findings[:8]
+    )
+    return CheckResult(
+        tool="skill-vet",
+        status=status,
+        grade=grade,
+        headline=headline,
+        errors=errors,
+        warnings=warnings,
+        tokens=tokens,
+        details=details,
+    )
+
+
+def render_scorecard_markdown(card: UnifiedScorecard) -> str:
+    """Render a GitHub Step Summary Markdown table for all executed tools."""
+    icon_map = {"pass": "✅ PASS", "warn": "⚠️ WARN", "fail": "❌ FAIL", "skipped": "⏭️ SKIP"}
+    overall_icon = icon_map[card.overall_status]
+    lines = [
+        f"## AI Agent Security & Context Scorecard — {overall_icon}",
+        "",
+        "| Tool | Status | Grade | Errors | Warnings | Summary |",
+        "|---|---|---|---:|---:|---|",
+    ]
+    for c in card.checks:
+        lines.append(
+            f"| `{c.tool}` | {icon_map[c.status]} | **{c.grade}** | "
+            f"{c.errors} | {c.warnings} | {c.headline} |"
+        )
+    if card.budget_exceeded and card.budget_note:
+        lines.extend(["", f"> **Budget Gate Failed**: {card.budget_note}"])
+
+    any_details = [c for c in card.checks if c.details]
+    if any_details:
+        lines.extend(["", "### Highlights & Findings"])
+        for c in any_details:
+            lines.append(f"\n#### `{c.tool}`")
+            for item in c.details:
+                lines.append(f"- {item}")
+
+    lines.extend(
+        [
+            "",
+            "---",
+            "_Powered by [agent-vet-action](https://github.com/lostxiaoq/agent-vet-action) "
+            "([context-doctor](https://github.com/lostxiaoq/context-doctor) · "
+            "[mcp-vet](https://github.com/lostxiaoq/mcp-vet) · "
+            "[skill-vet](https://github.com/lostxiaoq/skill-vet))_",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_scorecard_terminal(card: UnifiedScorecard) -> str:
+    """Render a compact terminal summary."""
+    lines = [
+        f"agent-vet-action [{card.overall_status.upper()}]  |  Target: {card.target}",
+        f"Totals: {card.total_errors} error(s), {card.total_warnings} warning(s)",
+        "",
+    ]
+    for c in card.checks:
+        lines.append(
+            f"  {c.tool:<16} [{c.status.upper():<7}] grade={c.grade:<4} "
+            f"err={c.errors} warn={c.warnings}  {c.headline}"
+        )
+    if card.budget_exceeded and card.budget_note:
+        lines.append(f"\nBudget exceeded: {card.budget_note}")
+    return "\n".join(lines)
+
+
+def _run_json_cmd(cmd: list[str]) -> dict[str, Any]:
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    stdout = proc.stdout.strip()
+    if not stdout:
+        raise RuntimeError(
+            f"Command `{' '.join(cmd)}` produced no JSON output (rc={proc.returncode}): "
+            f"{proc.stderr.strip()}"
+        )
+    parsed = json.loads(stdout)
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"Expected JSON object from `{' '.join(cmd)}`.")
+    return parsed
+
+
+def _write_github_outputs(card: UnifiedScorecard, output_file: str | None) -> None:
+    if not output_file:
+        return
+    by_tool = {c.tool: c for c in card.checks}
+    ctx = by_tool.get("context-doctor")
+    sk = by_tool.get("skill-vet")
+    mcp_checks = [c for c in card.checks if c.tool.startswith("mcp-vet")]
+    mcp_status = (
+        "fail"
+        if any(c.status == "fail" for c in mcp_checks)
+        else ("warn" if any(c.status == "warn" for c in mcp_checks) else (
+            "pass" if any(c.status == "pass" for c in mcp_checks) else "skipped"
+        ))
+    )
+    kv = {
+        "overall-status": card.overall_status,
+        "context-grade": ctx.grade if ctx else "-",
+        "context-tokens": str(ctx.tokens if ctx else 0),
+        "mcp-status": mcp_status,
+        "skills-grade": sk.grade if sk else "-",
+        "total-errors": str(card.total_errors),
+        "total-warnings": str(card.total_warnings),
+    }
+    with Path(output_file).open("a", encoding="utf-8") as fh:
+        for k, v in kv.items():
+            fh.write(f"{k}={v}\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="agent-vet-aggregate",
+        description="Run & aggregate context-doctor, mcp-vet, and skill-vet into one scorecard.",
+    )
+    parser.add_argument("--path", default=".", help="Repository root path to audit.")
+    parser.add_argument("--context-max-tokens", type=int, default=8000)
+    parser.add_argument("--mcp-config", default="", help="Optional .mcp.json path.")
+    parser.add_argument("--mcp-tools", default="", help="Optional MCP tools/list JSON snapshot.")
+    parser.add_argument("--mcp-vet-bin", default="", help="Path to built mcp-vet dist/cli.js.")
+    parser.add_argument("--strict-openai", action="store_true")
+    parser.add_argument("--skills-path", default="", help="Skills path (defaults to --path).")
+    parser.add_argument("--skip-context", action="store_true")
+    parser.add_argument("--skip-skills", action="store_true")
+    parser.add_argument("--fail-on-error", action="store_true")
+    parser.add_argument("--fail-on-warning", action="store_true")
+    parser.add_argument("--format", choices=("terminal", "markdown", "json"), default="terminal")
+    parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY", ""))
+    parser.add_argument("--output-file", default=os.environ.get("GITHUB_OUTPUT", ""))
+    args = parser.parse_args(argv)
+
+    root = Path(args.path).expanduser().resolve()
+    checks: list[CheckResult] = []
+    budget_exceeded = False
+    budget_note = ""
+
+    # 1) context-doctor
+    if not args.skip_context:
+        ctx_json = _run_json_cmd(["context-doctor", "scan", str(root), "--format", "json"])
+        ctx_res, budget_exceeded, budget_note = parse_context_report(
+            ctx_json, max_tokens=args.context_max_tokens if args.context_max_tokens > 0 else None
+        )
+        checks.append(ctx_res)
+
+    # 2) mcp-vet (config audit and/or tools snapshot)
+    mcp_cfg = args.mcp_config.strip()
+    if not mcp_cfg:
+        for cand in (".mcp.json", ".cursor/mcp.json", ".vscode/mcp.json"):
+            if (root / cand).is_file():
+                mcp_cfg = str(root / cand)
+                break
+    mcp_tools = args.mcp_tools.strip()
+
+    def _mcp_cmd(*extra: str) -> list[str]:
+        if args.mcp_vet_bin:
+            return ["node", args.mcp_vet_bin, *extra]
+        return ["mcp-vet", *extra]
+
+    if mcp_cfg:
+        audit_cmd = _mcp_cmd("audit", mcp_cfg, "--format", "json")
+        if args.strict_openai:
+            audit_cmd.append("--strict-openai")
+        checks.append(parse_mcp_audit_report(_run_json_cmd(audit_cmd)))
+    if mcp_tools:
+        check_cmd = _mcp_cmd("check", mcp_tools, "--format", "json")
+        if args.strict_openai:
+            check_cmd.append("--strict-openai")
+        checks.append(parse_mcp_tools_report(_run_json_cmd(check_cmd)))
+    if not mcp_cfg and not mcp_tools:
+        checks.append(
+            CheckResult(
+                tool="mcp-vet",
+                status="skipped",
+                grade="-",
+                headline="No .mcp.json or tools snapshot configured",
+            )
+        )
+
+    # 3) skill-vet
+    if not args.skip_skills:
+        sk_target = Path(args.skills_path).expanduser().resolve() if args.skills_path else root
+        sk_json = _run_json_cmd(["skill-vet", "check", str(sk_target), "--format", "json"])
+        checks.append(parse_skill_report(sk_json))
+
+    card = UnifiedScorecard(
+        target=str(root),
+        checks=tuple(checks),
+        budget_exceeded=budget_exceeded,
+        budget_note=budget_note,
+    )
+
+    md = render_scorecard_markdown(card)
+    if args.summary_file:
+        with Path(args.summary_file).open("a", encoding="utf-8") as fh:
+            fh.write(md + "\n")
+    _write_github_outputs(card, args.output_file or None)
+
+    if args.format == "json":
+        sys.stdout.write(json.dumps(card.to_dict(), indent=2, ensure_ascii=False) + "\n")
+    elif args.format == "markdown":
+        sys.stdout.write(md + "\n")
+    else:
+        sys.stdout.write(render_scorecard_terminal(card) + "\n")
+
+    if args.fail_on_error and card.overall_status == "fail":
+        return 1
+    if args.fail_on_warning and card.overall_status in ("fail", "warn"):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest ruff
+      - run: ruff check scripts tests
+      - run: pytest -v
+
+  action-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: vet
+        uses: ./
+        with:
+          path: examples/sample-repo
+          mcp-tools: examples/sample-repo/tools.snapshot.json
+          strict-openai: "true"
+          context-max-tokens: "8000"
+          fail-on-error: "true"
+          fail-on-warning: "true"
+      - name: Verify action outputs
+        run: |
+          echo "overall=${{ steps.vet.outputs.overall-status }}"
+          echo "context=${{ steps.vet.outputs.context-grade }} (${{ steps.vet.outputs.context-tokens }} tok)"
+          echo "mcp=${{ steps.vet.outputs.mcp-status }}"
+          echo "skills=${{ steps.vet.outputs.skills-grade }}"
+          test "${{ steps.vet.outputs.overall-status }}" = "pass"
+          test "${{ steps.vet.outputs.context-grade }}" = "A"
+          test "${{ steps.vet.outputs.mcp-status }}" = "pass"
+          test "${{ steps.vet.outputs.skills-grade }}" = "A"

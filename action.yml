@@ -1,0 +1,146 @@
+name: "AI Agent Vet Suite"
+description: "Unified zero-dependency CI gate for CLAUDE.md/AGENTS.md context budgets, MCP configs/schemas, and Agent Skills (context-doctor + mcp-vet + skill-vet)."
+author: "lostxiaoq"
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  path:
+    description: "Repository path to audit."
+    required: false
+    default: "."
+  context-max-tokens:
+    description: "Max startup context tokens before failing (0 disables budget cap)."
+    required: false
+    default: "8000"
+  mcp-config:
+    description: "Optional path to .mcp.json / .vscode/mcp.json (auto-detected if omitted)."
+    required: false
+    default: ""
+  mcp-tools:
+    description: "Optional path to an MCP tools/list JSON snapshot to vet."
+    required: false
+    default: ""
+  strict-openai:
+    description: "Enable OpenAI strict mode (MV015) checks in mcp-vet."
+    required: false
+    default: "false"
+  skills-path:
+    description: "Optional path to Agent Skills directory (defaults to `path`)."
+    required: false
+    default: ""
+  fail-on-error:
+    description: "Fail the workflow if any tool reports ERROR findings or exceeds token budget."
+    required: false
+    default: "true"
+  fail-on-warning:
+    description: "Fail the workflow if any tool reports WARNING findings."
+    required: false
+    default: "false"
+  context-doctor-ref:
+    description: "Git ref of lostxiaoq/context-doctor to run."
+    required: false
+    default: "v1.1.0"
+  mcp-vet-ref:
+    description: "Git ref of lostxiaoq/mcp-vet to run."
+    required: false
+    default: "v1.0.0"
+  skill-vet-ref:
+    description: "Git ref of lostxiaoq/skill-vet to run."
+    required: false
+    default: "v1.0.0"
+
+outputs:
+  overall-status:
+    description: "Overall gate status: pass, warn, or fail."
+    value: ${{ steps.run.outputs.overall-status }}
+  context-grade:
+    description: "context-doctor grade (A–F)."
+    value: ${{ steps.run.outputs.context-grade }}
+  context-tokens:
+    description: "Measured startup context tokens."
+    value: ${{ steps.run.outputs.context-tokens }}
+  mcp-status:
+    description: "mcp-vet status (pass, warn, fail, or skipped)."
+    value: ${{ steps.run.outputs.mcp-status }}
+  skills-grade:
+    description: "skill-vet grade (A–F or - if no skills found)."
+    value: ${{ steps.run.outputs.skills-grade }}
+  total-errors:
+    description: "Combined ERROR count across all tools."
+    value: ${{ steps.run.outputs.total-errors }}
+  total-warnings:
+    description: "Combined WARNING count across all tools."
+    value: ${{ steps.run.outputs.total-warnings }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install context-doctor & skill-vet (zero deps)
+      shell: bash
+      run: |
+        python3 -m pip install --quiet --no-deps \
+          "git+https://github.com/lostxiaoq/context-doctor.git@${{ inputs.context-doctor-ref }}" \
+          "git+https://github.com/lostxiaoq/skill-vet.git@${{ inputs.skill-vet-ref }}"
+
+    - name: Check whether MCP audit is needed
+      id: detect-mcp
+      shell: bash
+      run: |
+        NEED="false"
+        if [ -n "${{ inputs.mcp-config }}" ] || [ -n "${{ inputs.mcp-tools }}" ]; then
+          NEED="true"
+        elif [ -f "${{ inputs.path }}/.mcp.json" ] || [ -f "${{ inputs.path }}/.cursor/mcp.json" ] || [ -f "${{ inputs.path }}/.vscode/mcp.json" ]; then
+          NEED="true"
+        fi
+        echo "needed=${NEED}" >> "$GITHUB_OUTPUT"
+
+    - name: Set up Node.js for mcp-vet
+      if: steps.detect-mcp.outputs.needed == 'true'
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+
+    - name: Build mcp-vet (zero runtime deps)
+      if: steps.detect-mcp.outputs.needed == 'true'
+      shell: bash
+      run: |
+        MCP_DIR="${RUNNER_TEMP}/mcp-vet"
+        rm -rf "$MCP_DIR"
+        git clone --depth 1 --branch "${{ inputs.mcp-vet-ref }}" https://github.com/lostxiaoq/mcp-vet.git "$MCP_DIR"
+        npm --prefix "$MCP_DIR" ci --silent
+        npm --prefix "$MCP_DIR" run build --silent
+
+    - name: Run unified AI Agent Vet Suite
+      id: run
+      shell: bash
+      run: |
+        ARGS=(--path "${{ inputs.path }}" --context-max-tokens "${{ inputs.context-max-tokens }}")
+        if [ -n "${{ inputs.mcp-config }}" ]; then
+          ARGS+=(--mcp-config "${{ inputs.mcp-config }}")
+        fi
+        if [ -n "${{ inputs.mcp-tools }}" ]; then
+          ARGS+=(--mcp-tools "${{ inputs.mcp-tools }}")
+        fi
+        if [ "${{ steps.detect-mcp.outputs.needed }}" = "true" ]; then
+          ARGS+=(--mcp-vet-bin "${RUNNER_TEMP}/mcp-vet/dist/cli.js")
+        fi
+        if [ "${{ inputs.strict-openai }}" = "true" ]; then
+          ARGS+=(--strict-openai)
+        fi
+        if [ -n "${{ inputs.skills-path }}" ]; then
+          ARGS+=(--skills-path "${{ inputs.skills-path }}")
+        fi
+        if [ "${{ inputs.fail-on-error }}" = "true" ]; then
+          ARGS+=(--fail-on-error)
+        fi
+        if [ "${{ inputs.fail-on-warning }}" = "true" ]; then
+          ARGS+=(--fail-on-warning)
+        fi
+        python3 "${{ github.action_path }}/scripts/aggregate.py" "${ARGS[@]}"

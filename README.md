@@ -1,0 +1,77 @@
+# agent-vet-action
+
+[![CI](https://github.com/lostxiaoq/agent-vet-action/actions/workflows/ci.yml/badge.svg)](https://github.com/lostxiaoq/agent-vet-action/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+**One-step zero-dependency GitHub Action for AI coding agent hygiene & security.**
+
+`agent-vet-action` runs the complete `lostxiaoq` zero-dependency AI Agent DevTools Suite in a single CI step and publishes a unified **AI Agent Security & Context Scorecard** directly into `$GITHUB_STEP_SUMMARY`:
+
+1. **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** (`v1.1.0`) — Audits `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor `.mdc` rules, startup token budgets, mirror drift (`CD013`), Trojan Source (`CD012`), plaintext secrets (`CD007`/`CD010`), and `.claude/settings.json` hook RCE / wildcard permissions (`CD014`/`CD015`).
+2. **[`mcp-vet`](https://github.com/lostxiaoq/mcp-vet)** (`v1.0.0`) — Auto-detects `.mcp.json` / `.cursor/mcp.json` / `.vscode/mcp.json` (plus optional `tools/list` snapshots) to audit hardcoded secrets, unpinned `npx`/`uvx` runners, tool poisoning, cross-tool shadowing, and Claude/OpenAI/Gemini schema compatibility (`MC001`–`MC005`, `MV001`–`MV018`).
+3. **[`skill-vet`](https://github.com/lostxiaoq/skill-vet)** (`v1.0.0`) — Scans Agent Skills (`SKILL.md` + bundled `scripts/`) for hidden Unicode, dangerous shell pipelines, obfuscated dynamic `exec`/`eval`, symlink escapes, broken links, and trigger bloat (`SV001`–`SV012`).
+
+## Quick Start
+
+```yaml
+name: AI Agent Security & Context Gate
+
+on:
+  pull_request:
+
+jobs:
+  agent-vet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lostxiaoq/agent-vet-action@v1.0.0
+        with:
+          context-max-tokens: 8000
+          fail-on-error: "true"
+```
+
+### With MCP `tools/list` Snapshot & OpenAI Strict Mode
+
+```yaml
+- uses: lostxiaoq/agent-vet-action@v1.0.0
+  with:
+    path: .
+    context-max-tokens: 8000
+    mcp-config: .mcp.json
+    mcp-tools: tools.snapshot.json
+    strict-openai: "true"
+    fail-on-error: "true"
+    fail-on-warning: "false"
+```
+
+## Inputs
+
+| Input | Default | Description |
+|---|---|---|
+| `path` | `.` | Repository directory to audit |
+| `context-max-tokens` | `8000` | Max startup context tokens (`0` disables budget gate) |
+| `mcp-config` | _(auto-detect)_ | Path to `.mcp.json` / `.cursor/mcp.json` / `.vscode/mcp.json` |
+| `mcp-tools` | `""` | Optional saved MCP `tools/list` JSON snapshot |
+| `strict-openai` | `"false"` | Enable OpenAI Structured Outputs (`MV015`) strict check |
+| `skills-path` | `""` | Optional custom directory for Agent Skills (defaults to `path`) |
+| `fail-on-error` | `"true"` | Fail workflow on any ERROR finding or token budget overrun |
+| `fail-on-warning` | `"false"` | Fail workflow on WARNING findings |
+| `context-doctor-ref` | `v1.1.0` | Pinned git ref of `lostxiaoq/context-doctor` |
+| `mcp-vet-ref` | `v1.0.0` | Pinned git ref of `lostxiaoq/mcp-vet` |
+| `skill-vet-ref` | `v1.0.0` | Pinned git ref of `lostxiaoq/skill-vet` |
+
+## Outputs
+
+| Output | Example | Description |
+|---|---|---|
+| `overall-status` | `pass` / `warn` / `fail` | Combined status across all executed tools |
+| `context-grade` | `A` | Grade from `context-doctor` |
+| `context-tokens` | `1850` | Measured startup context tokens |
+| `mcp-status` | `pass` / `skipped` | Combined status from `mcp-vet` |
+| `skills-grade` | `A` / `-` | Grade from `skill-vet` (`-` if no `SKILL.md` found) |
+| `total-errors` | `0` | Combined ERROR findings across all tools |
+| `total-warnings` | `0` | Combined WARNING findings across all tools |
+
+## License
+
+MIT — see [LICENSE](LICENSE).
