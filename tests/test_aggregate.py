@@ -945,3 +945,85 @@ def test_rule_counts_and_unified_badge_svg_and_json(tmp_path: Path, monkeypatch,
     assert bj["message"] == "2 errors"
     assert bj["color"] == "red"
 
+
+def test_min_grade_gate_and_sticky_markdown_marker(tmp_path: Path, monkeypatch, capsys) -> None:
+    card = agg.UnifiedScorecard(
+        target="/repo",
+        checks=(
+            agg.CheckResult(tool="context-doctor", status="warn", grade="C", headline="ok"),
+            agg.CheckResult(tool="mcp-vet (audit)", status="pass", grade="-", headline="ok"),
+            agg.CheckResult(tool="skill-vet", status="pass", grade="A", headline="ok"),
+        ),
+    )
+    assert agg.evaluate_min_grade(card, None) == ("skipped", ())
+    assert agg.evaluate_min_grade(card, "C") == ("pass", ())
+    status, violations = agg.evaluate_min_grade(card, "B")
+    assert status == "fail"
+    assert len(violations) == 1
+    assert "context-doctor" in violations[0] and "`C`" in violations[0] and "`B`" in violations[0]
+
+    md = agg.render_scorecard_markdown(card, min_grade="B", grade_violations=violations)
+    assert md.startswith("<!-- agent-vet-action:scorecard -->\n")
+    assert "Grade Gate Failed" in md and "context-doctor" in md
+
+    # CLI end-to-end: --min-grade B fails when context-doctor is C (even without --fail-on-warning)
+    sample = tmp_path / "repo"
+    sample.mkdir()
+
+    def _fake_run(cmd: list[str]) -> dict:
+        if cmd[0] == "context-doctor":
+            return {
+                "summary": {"total_startup_tokens": 500, "grade": "C", "health_score": 72},
+                "diagnostics": [],
+            }
+        if cmd[0] == "skill-vet":
+            return {
+                "summary": {"skill_count": 1, "grade": "A", "health_score": 100},
+                "skills": [{"name": "demo", "description_tokens": 20}],
+                "findings": [],
+            }
+        raise AssertionError(f"Unexpected cmd: {cmd}")
+
+    monkeypatch.setattr(agg, "_run_json_cmd", _fake_run)
+    gh_out = tmp_path / "gh_min_grade.txt"
+    sc_json = tmp_path / "sc_min_grade.json"
+
+    rc_fail = agg.main(
+        [
+            "--path",
+            str(sample),
+            "--min-grade",
+            "B",
+            "--json-output",
+            str(sc_json),
+            "--summary-file",
+            "",
+            "--output-file",
+            str(gh_out),
+        ]
+    )
+    assert rc_fail == 1
+    capsys.readouterr()
+    assert "min-grade-status=fail" in gh_out.read_text(encoding="utf-8")
+    parsed_sc = json.loads(sc_json.read_text(encoding="utf-8"))
+    assert parsed_sc["min_grade"] == "B"
+    assert parsed_sc["min_grade_status"] == "fail"
+    assert len(parsed_sc["grade_violations"]) == 1
+
+    # Invalid --min-grade value exits 2 cleanly
+    rc_invalid = agg.main(
+        [
+            "--path",
+            str(sample),
+            "--min-grade",
+            "Z",
+            "--summary-file",
+            "",
+            "--output-file",
+            "",
+        ]
+    )
+    assert rc_invalid == 2
+    assert "invalid --min-grade" in capsys.readouterr().err.lower()
+
+

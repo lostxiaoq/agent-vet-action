@@ -32,6 +32,7 @@ jobs:
           json-output: agent-vet.json
           markdown-output: agent-vet.md
           badge-output: agent-vet-badge.svg
+          min-grade: "A"
           fail-on-error: "true"
           fail-on-warning: "true"
       - name: Verify action outputs, lockfile gate & SARIF 2.1.0
@@ -46,8 +47,10 @@ jobs:
           test "${{ steps.vet.outputs.mcp-lock-status }}" = "pass"
           test "${{ steps.vet.outputs.skills-grade }}" = "A"
           test "${{ steps.vet.outputs.lock-status }}" = "pass"
+          test "${{ steps.vet.outputs.min-grade-status }}" = "pass"
           python3 -c "import json; d=json.load(open('agent-vet.sarif')); assert d['version']=='2.1.0' and len(d['runs'])==6, d"
-          python3 -c "import json; d=json.load(open('agent-vet.json')); assert d['overall_status']=='pass' and len(d['checks'])==6 and d['rule_counts']=={}, d"
+          python3 -c "import json; d=json.load(open('agent-vet.json')); assert d['overall_status']=='pass' and len(d['checks'])==6 and d['rule_counts']=={} and d['min_grade']=='A' and d['min_grade_status']=='pass', d"
+          grep -q "<!-- agent-vet-action:scorecard -->" agent-vet.md
           grep -q "<svg" agent-vet-badge.svg
           grep -q "passing" agent-vet-badge.svg
           grep -q "mcp-vet (lock)" agent-vet.md

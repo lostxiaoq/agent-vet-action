@@ -37,7 +37,38 @@ _TOOL_URLS: dict[str, str] = {
 
 _STATUS_RANK: dict[str, int] = {"skipped": 0, "pass": 1, "warn": 2, "fail": 3}
 _GRADE_RANK: dict[str, int] = {"A": 0, "B": 1, "C": 2, "D": 3, "F": 4}
-_VERSION = "1.6.0"
+_VALID_MIN_GRADES: frozenset[str] = frozenset({"A", "B", "C", "D"})
+_STICKY_COMMENT_MARKER = "<!-- agent-vet-action:scorecard -->"
+_VERSION = "1.7.0"
+
+
+def evaluate_min_grade(
+    card: UnifiedScorecard,
+    min_grade: str | None,
+) -> tuple[str, tuple[str, ...]]:
+    """Evaluate optional minimum letter grade (A/B/C/D) across active graded checks."""
+    if not min_grade or not min_grade.strip():
+        return "skipped", ()
+    threshold = min_grade.strip().upper()
+    if threshold not in _VALID_MIN_GRADES:
+        raise ValueError(
+            f"Invalid --min-grade `{min_grade}` (expected one of: A, B, C, D)."
+        )
+    max_rank = _GRADE_RANK[threshold]
+    violations: list[str] = []
+    for chk in card.checks:
+        if chk.status == "skipped":
+            continue
+        grade = chk.grade.strip().upper()
+        if grade not in _GRADE_RANK:
+            continue
+        if _GRADE_RANK[grade] > max_rank:
+            violations.append(
+                f"`{chk.tool}` grade `{grade}` is below required minimum `{threshold}`."
+            )
+    if violations:
+        return "fail", tuple(violations)
+    return "pass", ()
 
 
 def parse_ignore_rules(raw: str) -> frozenset[str]:
@@ -300,7 +331,14 @@ class UnifiedScorecard:
                 counts[code] = counts.get(code, 0) + 1
         return dict(sorted(counts.items()))
 
-    def to_dict(self, diff: ScorecardDiff | None = None) -> dict[str, Any]:
+    def to_dict(
+        self,
+        diff: ScorecardDiff | None = None,
+        *,
+        min_grade: str | None = None,
+        min_grade_status: str | None = None,
+        grade_violations: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "target": self.target,
             "overall_status": self.overall_status,
@@ -312,6 +350,10 @@ class UnifiedScorecard:
             "rule_counts": self.rule_counts,
             "checks": [c.to_dict() for c in self.checks],
         }
+        if min_grade:
+            payload["min_grade"] = min_grade.strip().upper()
+            payload["min_grade_status"] = min_grade_status or "skipped"
+            payload["grade_violations"] = list(grade_violations)
         if diff is not None:
             payload["diff"] = diff.to_dict()
         return payload
@@ -712,12 +754,17 @@ def diff_scorecards(
 
 
 def render_scorecard_markdown(
-    card: UnifiedScorecard, diff: ScorecardDiff | None = None
+    card: UnifiedScorecard,
+    diff: ScorecardDiff | None = None,
+    *,
+    min_grade: str | None = None,
+    grade_violations: tuple[str, ...] = (),
 ) -> str:
     """Render a GitHub Step Summary Markdown table for all executed tools."""
     icon_map = {"pass": "✅ PASS", "warn": "⚠️ WARN", "fail": "❌ FAIL", "skipped": "⏭️ SKIP"}
     overall_icon = icon_map[card.overall_status]
     lines = [
+        _STICKY_COMMENT_MARKER,
         f"## AI Agent Security & Context Scorecard — {overall_icon}",
         "",
         "| Tool | Status | Grade | Errors | Warnings | Summary |",
@@ -730,6 +777,9 @@ def render_scorecard_markdown(
         )
     if card.budget_exceeded and card.budget_note:
         lines.extend(["", f"> **Budget Gate Failed**: {card.budget_note}"])
+    if min_grade and grade_violations:
+        joined = "; ".join(grade_violations)
+        lines.extend(["", f"> **Grade Gate Failed (min `{min_grade.strip().upper()}`)**: {joined}"])
 
     if diff is not None:
         diff_badge = "❌ REGRESSION" if diff.regressed else "✅ CLEAN"
@@ -789,7 +839,11 @@ def render_scorecard_markdown(
 
 
 def render_scorecard_terminal(
-    card: UnifiedScorecard, diff: ScorecardDiff | None = None
+    card: UnifiedScorecard,
+    diff: ScorecardDiff | None = None,
+    *,
+    min_grade: str | None = None,
+    grade_violations: tuple[str, ...] = (),
 ) -> str:
     """Render a compact terminal summary."""
     lines = [
@@ -804,6 +858,10 @@ def render_scorecard_terminal(
         )
     if card.budget_exceeded and card.budget_note:
         lines.append(f"\nBudget exceeded: {card.budget_note}")
+    if min_grade and grade_violations:
+        lines.append(f"\nMinimum grade gate failed (required >= {min_grade.strip().upper()}):")
+        for reason in grade_violations:
+            lines.append(f"  - {reason}")
     if diff is not None:
         lines.append(
             f"\nBaseline diff [{diff.status.upper()}]: "
@@ -965,6 +1023,8 @@ def _write_github_outputs(
     card: UnifiedScorecard,
     output_file: str | None,
     diff: ScorecardDiff | None = None,
+    *,
+    min_grade_status: str = "skipped",
 ) -> None:
     if not output_file:
         return
@@ -993,6 +1053,7 @@ def _write_github_outputs(
         "total-warnings": str(card.total_warnings),
         "regression-status": diff.status if diff is not None else "skipped",
         "token-delta": str(diff.token_delta if diff is not None else 0),
+        "min-grade-status": min_grade_status,
     }
     with Path(output_file).open("a", encoding="utf-8") as fh:
         for k, v in kv.items():
@@ -1021,6 +1082,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-skills", action="store_true")
     parser.add_argument("--fail-on-error", action="store_true")
     parser.add_argument("--fail-on-warning", action="store_true")
+    parser.add_argument(
+        "--min-grade",
+        default="",
+        help="Optional minimum required letter grade (A, B, C, or D) across active graded tools.",
+    )
     parser.add_argument(
         "--baseline-json",
         default="",
@@ -1061,6 +1127,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY", ""))
     parser.add_argument("--output-file", default=os.environ.get("GITHUB_OUTPUT", ""))
     args = parser.parse_args(argv)
+
+    min_grade_arg = args.min_grade.strip().upper()
+    if min_grade_arg and min_grade_arg not in _VALID_MIN_GRADES:
+        sys.stderr.write(
+            f"error: invalid --min-grade `{args.min_grade}` (expected one of: A, B, C, D).\n"
+        )
+        return 2
 
     baseline_data: dict[str, Any] | None = None
     if args.baseline_json.strip():
@@ -1182,8 +1255,23 @@ def main(argv: list[str] | None = None) -> int:
         else None
     )
 
-    md = render_scorecard_markdown(card, diff=diff)
-    payload_json = json.dumps(card.to_dict(diff=diff), indent=2, ensure_ascii=False)
+    min_grade_status, grade_violations = evaluate_min_grade(card, min_grade_arg or None)
+    md = render_scorecard_markdown(
+        card,
+        diff=diff,
+        min_grade=min_grade_arg or None,
+        grade_violations=grade_violations,
+    )
+    payload_json = json.dumps(
+        card.to_dict(
+            diff=diff,
+            min_grade=min_grade_arg or None,
+            min_grade_status=min_grade_status,
+            grade_violations=grade_violations,
+        ),
+        indent=2,
+        ensure_ascii=False,
+    )
     if args.sarif_output:
         sarif_path = Path(args.sarif_output)
         sarif_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1208,14 +1296,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.summary_file:
         with Path(args.summary_file).open("a", encoding="utf-8") as fh:
             fh.write(md + "\n")
-    _write_github_outputs(card, args.output_file or None, diff=diff)
+    _write_github_outputs(
+        card,
+        args.output_file or None,
+        diff=diff,
+        min_grade_status=min_grade_status,
+    )
 
     if args.format == "json":
         sys.stdout.write(payload_json + "\n")
     elif args.format == "markdown":
         sys.stdout.write(md + "\n")
     else:
-        sys.stdout.write(render_scorecard_terminal(card, diff=diff) + "\n")
+        sys.stdout.write(
+            render_scorecard_terminal(
+                card,
+                diff=diff,
+                min_grade=min_grade_arg or None,
+                grade_violations=grade_violations,
+            )
+            + "\n"
+        )
 
     if args.github_annotations:
         for ann_line in render_github_annotations(card):
@@ -1224,6 +1325,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.fail_on_error and card.overall_status == "fail":
         return 1
     if args.fail_on_warning and card.overall_status in ("fail", "warn"):
+        return 1
+    if min_grade_status == "fail":
         return 1
     if args.fail_on_regression and diff is not None and diff.regressed:
         return 1

@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.7.0] - 2026-12-08
+
+### Added
+- **Minimum Letter Grade Quality Gate (`min-grade` / `--min-grade` & `min-grade-status`)**: Enforces a minimum grade (`A`, `B`, `C`, or `D`) across all active graded tools (`context-doctor`, `mcp-vet (tools)`, `skill-vet`) independently of `fail-on-warning`, surfacing `min-grade-status` in GitHub Action outputs, `min_grade`/`min_grade_status`/`grade_violations` in `json-output`, and clear callouts in Markdown and terminal reports (exiting `2` on invalid values).
+- **Sticky PR Comment Marker (`<!-- agent-vet-action:scorecard -->`)**: Prepends a stable HTML comment marker to `markdown-output` and `$GITHUB_STEP_SUMMARY` so PR comment bots can cleanly upsert a single sticky scorecard comment without spamming PR threads.
+
+### Changed
+- Upgraded default suite tool pins to **`v1.6.0`** across the entire suite:
+  - `context-doctor@v1.6.0` (`CD022` Markdown/HTML image exfiltration beacons & unsafe links + `CD023` runtime/linker injection & TLS bypass env vars)
+  - `mcp-vet@v1.6.0` (`MV021` tool/param image exfiltration beacons & unsafe links + `MC009` cloud metadata IMDS SSRF & unsafe server URL schemes)
+  - `skill-vet@v1.6.0` (`SV020` cloud metadata IMDS SSRF + `SV021` host persistence & startup-configuration tampering)
+- Updated live `action-e2e` CI to exercise `min-grade: "A"`, verify `min-grade-status=pass`, and confirm sticky Markdown markers across all 6 live `v1.6.0` checks.
+
 ## [1.6.0] - 2026-12-08
 
 ### Added

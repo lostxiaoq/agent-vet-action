@@ -46,6 +46,10 @@ inputs:
     description: "Fail the workflow if any tool reports WARNING findings."
     required: false
     default: "false"
+  min-grade:
+    description: "Optional minimum required letter grade (A, B, C, or D) across all active graded tools."
+    required: false
+    default: ""
   baseline-json:
     description: "Optional path to a previous agent-vet-action JSON scorecard for PR regression diffing."
     required: false
@@ -85,15 +89,15 @@ inputs:
   context-doctor-ref:
     description: "Git ref of lostxiaoq/context-doctor to run."
     required: false
-    default: "v1.5.0"
+    default: "v1.6.0"
   mcp-vet-ref:
     description: "Git ref of lostxiaoq/mcp-vet to run."
     required: false
-    default: "v1.5.0"
+    default: "v1.6.0"
   skill-vet-ref:
     description: "Git ref of lostxiaoq/skill-vet to run."
     required: false
-    default: "v1.5.0"
+    default: "v1.6.0"
 
 outputs:
   overall-status:
@@ -129,6 +133,9 @@ outputs:
   token-delta:
     description: "Signed total token delta vs baseline-json (0 if skipped)."
     value: ${{ steps.run.outputs.token-delta }}
+  min-grade-status:
+    description: "Minimum grade gate status: pass, fail, or skipped."
+    value: ${{ steps.run.outputs.min-grade-status }}
 
 runs:
   using: "composite"
@@ -204,6 +211,9 @@ runs:
         fi
         if [ "${{ inputs.fail-on-warning }}" = "true" ]; then
           ARGS+=(--fail-on-warning)
+        fi
+        if [ -n "${{ inputs.min-grade }}" ]; then
+          ARGS+=(--min-grade "${{ inputs.min-grade }}")
         fi
         if [ -n "${{ inputs.baseline-json }}" ]; then
           ARGS+=(--baseline-json "${{ inputs.baseline-json }}")
