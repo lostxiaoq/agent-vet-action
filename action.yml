@@ -97,7 +97,7 @@ inputs:
   skill-vet-ref:
     description: "Git ref of lostxiaoq/skill-vet to run."
     required: false
-    default: "v1.6.0"
+    default: "v1.6.1"
 
 outputs:
   overall-status:

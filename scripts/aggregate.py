@@ -39,7 +39,7 @@ _STATUS_RANK: dict[str, int] = {"skipped": 0, "pass": 1, "warn": 2, "fail": 3}
 _GRADE_RANK: dict[str, int] = {"A": 0, "B": 1, "C": 2, "D": 3, "F": 4}
 _VALID_MIN_GRADES: frozenset[str] = frozenset({"A", "B", "C", "D"})
 _STICKY_COMMENT_MARKER = "<!-- agent-vet-action:scorecard -->"
-_VERSION = "1.7.0"
+_VERSION = "1.7.1"
 
 
 def evaluate_min_grade(

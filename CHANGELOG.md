@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.7.1] - 2026-12-08
+
+### Changed
+- Upgraded default `skill-vet-ref` pin to **`v1.6.1`**, bringing real-world 14-repo dogfooding precision fixes (`SV004` stealth-directive false positives eliminated, recursive scans skip `fixtures/`/`testdata/`/`__fixtures__/`/`__mocks__/`, and benign monorepo intra-repo doc links downgraded to portability `WARNING` in `SV013`) directly into `@v1` CI runs.
+
 ## [1.7.0] - 2026-12-08
 
 ### Added
