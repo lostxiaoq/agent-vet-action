@@ -37,15 +37,17 @@ jobs:
         run: |
           echo "overall=${{ steps.vet.outputs.overall-status }}"
           echo "context=${{ steps.vet.outputs.context-grade }} (${{ steps.vet.outputs.context-tokens }} tok)"
-          echo "mcp=${{ steps.vet.outputs.mcp-status }}"
+          echo "mcp=${{ steps.vet.outputs.mcp-status }} (lock=${{ steps.vet.outputs.mcp-lock-status }})"
           echo "skills=${{ steps.vet.outputs.skills-grade }} (lock=${{ steps.vet.outputs.lock-status }})"
           test "${{ steps.vet.outputs.overall-status }}" = "pass"
           test "${{ steps.vet.outputs.context-grade }}" = "A"
           test "${{ steps.vet.outputs.mcp-status }}" = "pass"
+          test "${{ steps.vet.outputs.mcp-lock-status }}" = "pass"
           test "${{ steps.vet.outputs.skills-grade }}" = "A"
           test "${{ steps.vet.outputs.lock-status }}" = "pass"
-          python3 -c "import json; d=json.load(open('agent-vet.sarif')); assert d['version']=='2.1.0' and len(d['runs'])==5, d"
-          python3 -c "import json; d=json.load(open('agent-vet.json')); assert d['overall_status']=='pass' and len(d['checks'])==5, d"
+          python3 -c "import json; d=json.load(open('agent-vet.sarif')); assert d['version']=='2.1.0' and len(d['runs'])==6, d"
+          python3 -c "import json; d=json.load(open('agent-vet.json')); assert d['overall_status']=='pass' and len(d['checks'])==6, d"
+          grep -q "mcp-vet (lock)" agent-vet.md
           grep -q "skill-vet (lock)" agent-vet.md
       - id: vet-diff
         uses: ./

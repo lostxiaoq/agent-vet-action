@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "serverSha256": "9fb546de4a2770968771ffaaa2c6ff9ed4cdd43604c8218b2aa1603902ae70f3",
+  "tools": [
+    {
+      "name": "search_docs",
+      "sha256": "4da5d1cd753f147d2f3627f5b2d699bd2ebb2c4f7db9e0b45357cae305588d15",
+      "descriptionSha256": "fb3b2c082a29485cb4fe7709ac477b1a84494432e3459bbd6d6af085729da58f",
+      "schemaSha256": "feca242b59616ce9e518fce42d92af7e96ecf0d720e442e41d6015450b77059e"
+    }
+  ]
+}

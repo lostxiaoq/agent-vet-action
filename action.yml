@@ -22,6 +22,10 @@ inputs:
     description: "Optional path to an MCP tools/list JSON snapshot to vet."
     required: false
     default: ""
+  mcp-tools-lock:
+    description: "Optional path to mcp-tools.lock.json (auto-detected alongside mcp-tools if present)."
+    required: false
+    default: ""
   strict-openai:
     description: "Enable OpenAI strict mode (MV015) checks in mcp-vet."
     required: false
@@ -69,15 +73,15 @@ inputs:
   context-doctor-ref:
     description: "Git ref of lostxiaoq/context-doctor to run."
     required: false
-    default: "v1.2.0"
+    default: "v1.3.0"
   mcp-vet-ref:
     description: "Git ref of lostxiaoq/mcp-vet to run."
     required: false
-    default: "v1.2.0"
+    default: "v1.3.0"
   skill-vet-ref:
     description: "Git ref of lostxiaoq/skill-vet to run."
     required: false
-    default: "v1.2.0"
+    default: "v1.3.0"
 
 outputs:
   overall-status:
@@ -92,6 +96,9 @@ outputs:
   mcp-status:
     description: "mcp-vet status (pass, warn, fail, or skipped)."
     value: ${{ steps.run.outputs.mcp-status }}
+  mcp-lock-status:
+    description: "mcp-vet SHA-256 tool lockfile verification status (pass, fail, or skipped)."
+    value: ${{ steps.run.outputs.mcp-lock-status }}
   skills-grade:
     description: "skill-vet grade (A–F or - if no skills found)."
     value: ${{ steps.run.outputs.skills-grade }}
@@ -164,6 +171,9 @@ runs:
         fi
         if [ -n "${{ inputs.mcp-tools }}" ]; then
           ARGS+=(--mcp-tools "${{ inputs.mcp-tools }}")
+        fi
+        if [ -n "${{ inputs.mcp-tools-lock }}" ]; then
+          ARGS+=(--mcp-tools-lock "${{ inputs.mcp-tools-lock }}")
         fi
         if [ "${{ steps.detect-mcp.outputs.needed }}" = "true" ]; then
           ARGS+=(--mcp-vet-bin "${RUNNER_TEMP}/mcp-vet/dist/cli.js")

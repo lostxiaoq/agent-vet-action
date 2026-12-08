@@ -577,4 +577,83 @@ def test_baseline_diff_clean_and_invalid_baseline_exits_2(
     assert "invalid baseline scorecard" in capsys.readouterr().err
 
 
+def test_mcp_tools_lockfile_auto_detection_drift_and_sarif(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    sample = tmp_path / "repo"
+    sample.mkdir()
+    tools_snap = sample / "tools.snapshot.json"
+    tools_snap.write_text('{"tools":[]}', encoding="utf-8")
+    (sample / "mcp-tools.lock.json").write_text(
+        '{"schemaVersion":1,"serverSha256":"abc","tools":[]}', encoding="utf-8"
+    )
+
+    def _fake_run(cmd: list[str]) -> dict:
+        if cmd[0] == "context-doctor":
+            return {
+                "summary": {"total_startup_tokens": 500, "grade": "A", "health_score": 100},
+                "diagnostics": [],
+            }
+        if cmd[0] == "skill-vet":
+            return {"summary": {"skill_count": 0}, "skills": [], "findings": []}
+        if cmd[:2] == ["mcp-vet", "check"]:
+            return {
+                "grade": "A",
+                "score": 100,
+                "toolCount": 1,
+                "totalEstimatedTokens": 120,
+                "findings": [],
+            }
+        if cmd[:2] == ["mcp-vet", "verify"]:
+            return {
+                "ok": False,
+                "source": str(tools_snap),
+                "lockfile": "mcp-tools.lock.json",
+                "expectedTools": 1,
+                "actualTools": 1,
+                "drifts": [
+                    {
+                        "kind": "modified",
+                        "tool": "search_docs",
+                        "detail": "Potential rug-pull: description digest changed",
+                    }
+                ],
+            }
+        raise AssertionError(f"Unexpected cmd: {cmd}")
+
+    monkeypatch.setattr(agg, "_run_json_cmd", _fake_run)
+    out_sarif = tmp_path / "mcp-lock.sarif"
+    gh_out = tmp_path / "gh_mcp_lock.txt"
+
+    rc = agg.main(
+        [
+            "--path",
+            str(sample),
+            "--mcp-tools",
+            str(tools_snap),
+            "--fail-on-error",
+            "--sarif-output",
+            str(out_sarif),
+            "--summary-file",
+            "",
+            "--output-file",
+            str(gh_out),
+        ]
+    )
+    assert rc == 1
+    capsys.readouterr()
+
+    sarif = json.loads(out_sarif.read_text(encoding="utf-8"))
+    drivers = {r["tool"]["driver"]["name"]: r for r in sarif["runs"]}
+    assert drivers["mcp-vet (lock)"]["results"][0]["ruleId"] == "MVLOCK"
+    assert (
+        drivers["mcp-vet (lock)"]["results"][0]["locations"][0]["physicalLocation"][
+            "artifactLocation"
+        ]["uri"]
+        == "mcp-tools.lock.json"
+    )
+    gh_kv = gh_out.read_text(encoding="utf-8")
+    assert "mcp-lock-status=fail" in gh_kv
+    assert "mcp-status=fail" in gh_kv
+    assert "overall-status=fail" in gh_kv
 

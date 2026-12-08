@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.4.0] - 2026-12-07
+
+### Added
+- **Automatic MCP Tool SHA-256 Rug-Pull Gate (`mcp-tools-lock` / `mcp-lock-status` / `MVLOCK`)**: Auto-detects `mcp-tools.lock.json` alongside `mcp-tools` (or in `path`) and runs `mcp-vet verify`, surfacing `MVLOCK` drifts in the unified Markdown/JSON scorecard, GitHub outputs (`mcp-lock-status`), and 6-Run SARIF 2.1.0 output.
+
+### Changed
+- Upgraded default suite tool pins to **`v1.3.0`** across `context-doctor` (`CD016`/`CD017` `@import` root-escape & cycle audits), `mcp-vet` (`MC006` URL/CLI-arg secret audit + redacted targets + `verify` SARIF), and `skill-vet` (`SV015` opaque compiled binary drop audit).
+- Added `examples/sample-repo/mcp-tools.lock.json` and upgraded live `action-e2e` CI to verify all 6 checks and 6-Run SARIF 2.1.0.
+
 ## [1.3.0] - 2026-12-07
 
 ### Added

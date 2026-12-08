@@ -26,6 +26,7 @@ _TOOL_URLS: dict[str, str] = {
     "context-doctor": "https://github.com/lostxiaoq/context-doctor",
     "mcp-vet (audit)": "https://github.com/lostxiaoq/mcp-vet",
     "mcp-vet (tools)": "https://github.com/lostxiaoq/mcp-vet",
+    "mcp-vet (lock)": "https://github.com/lostxiaoq/mcp-vet",
     "mcp-vet": "https://github.com/lostxiaoq/mcp-vet",
     "skill-vet": "https://github.com/lostxiaoq/skill-vet",
     "skill-vet (lock)": "https://github.com/lostxiaoq/skill-vet",
@@ -34,7 +35,7 @@ _TOOL_URLS: dict[str, str] = {
 
 _STATUS_RANK: dict[str, int] = {"skipped": 0, "pass": 1, "warn": 2, "fail": 3}
 _GRADE_RANK: dict[str, int] = {"A": 0, "B": 1, "C": 2, "D": 3, "F": 4}
-_VERSION = "1.3.0"
+_VERSION = "1.4.0"
 
 
 @dataclass(frozen=True)
@@ -332,6 +333,61 @@ def parse_mcp_tools_report(data: dict[str, Any]) -> CheckResult:
         tokens=tokens,
         details=details,
         findings=norm_findings,
+    )
+
+
+def parse_mcp_lock_report(data: dict[str, Any]) -> CheckResult:
+    """Normalize `mcp-vet verify --format json` SHA-256 tool lockfile output."""
+    drifts = [d for d in (data.get("drifts") or []) if isinstance(d, dict)]
+    drift_count = len(drifts)
+    ok = bool(data.get("ok", drift_count == 0))
+    expected = int(data.get("expectedTools", 0))
+    actual = int(data.get("actualTools", expected))
+    errors = drift_count if not ok else 0
+    status = "pass" if ok else "fail"
+    grade = "PASS" if ok else "FAIL"
+    headline = (
+        f"{actual} MCP tool(s) verified (SHA-256 lock clean)"
+        if ok
+        else f"{drift_count} MCP tool rug-pull/drift(s) ({actual}/{expected} tools)"
+    )
+    lock_path = (
+        str(data.get("lockfile"))
+        if isinstance(data.get("lockfile"), str)
+        else "mcp-tools.lock.json"
+    )
+    details = tuple(
+        f"[ERROR] `MVLOCK` ({d.get('kind', 'drift')}): "
+        f"`{d.get('tool', 'unknown')}` — {d.get('detail', '')}"
+        for d in drifts[:8]
+    )
+    findings = tuple(
+        UnifiedFinding(
+            code="MVLOCK",
+            severity="error",
+            title="MCP tool SHA-256 lockfile drift (potential rug-pull)",
+            message=(
+                f"MCP tool `{d.get('tool', 'unknown')}` ({d.get('kind', 'drift')}): "
+                f"{d.get('detail', 'schema or description digest mismatch')}"
+            ),
+            suggestion=(
+                "Inspect the MCP server diff for hidden prompt injection; "
+                "run `mcp-vet lock` only if the change is trusted."
+            ),
+            path=lock_path,
+        )
+        for d in drifts
+    )
+    return CheckResult(
+        tool="mcp-vet (lock)",
+        status=status,
+        grade=grade,
+        headline=headline,
+        errors=errors,
+        warnings=0,
+        tokens=0,
+        details=details,
+        findings=findings,
     )
 
 
@@ -723,6 +779,7 @@ def _write_github_outputs(
     ctx = by_tool.get("context-doctor")
     sk = by_tool.get("skill-vet")
     sk_lock = by_tool.get("skill-vet (lock)")
+    mcp_lock = by_tool.get("mcp-vet (lock)")
     mcp_checks = [c for c in card.checks if c.tool.startswith("mcp-vet")]
     mcp_status = (
         "fail"
@@ -736,6 +793,7 @@ def _write_github_outputs(
         "context-grade": ctx.grade if ctx else "-",
         "context-tokens": str(ctx.tokens if ctx else 0),
         "mcp-status": mcp_status,
+        "mcp-lock-status": mcp_lock.status if mcp_lock else "skipped",
         "skills-grade": sk.grade if sk else "-",
         "lock-status": sk_lock.status if sk_lock else "skipped",
         "total-errors": str(card.total_errors),
@@ -757,6 +815,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--context-max-tokens", type=int, default=8000)
     parser.add_argument("--mcp-config", default="", help="Optional .mcp.json path.")
     parser.add_argument("--mcp-tools", default="", help="Optional MCP tools/list JSON snapshot.")
+    parser.add_argument(
+        "--mcp-tools-lock",
+        default="",
+        help="Optional mcp-tools.lock.json path for MCP rug-pull verification.",
+    )
     parser.add_argument("--mcp-vet-bin", default="", help="Path to built mcp-vet dist/cli.js.")
     parser.add_argument("--strict-openai", action="store_true")
     parser.add_argument("--skills-path", default="", help="Skills path (defaults to --path).")
@@ -843,6 +906,24 @@ def main(argv: list[str] | None = None) -> int:
         if args.strict_openai:
             check_cmd.append("--strict-openai")
         checks.append(parse_mcp_tools_report(_run_json_cmd(check_cmd)))
+
+        mcp_lock_str = args.mcp_tools_lock.strip()
+        if not mcp_lock_str:
+            tools_dir = Path(mcp_tools).expanduser().resolve().parent
+            for cand_lock in (tools_dir / "mcp-tools.lock.json", root / "mcp-tools.lock.json"):
+                if cand_lock.is_file():
+                    mcp_lock_str = str(cand_lock)
+                    break
+        if mcp_lock_str:
+            verify_cmd = _mcp_cmd(
+                "verify",
+                mcp_tools,
+                "--lock",
+                mcp_lock_str,
+                "--format",
+                "json",
+            )
+            checks.append(parse_mcp_lock_report(_run_json_cmd(verify_cmd)))
     if not mcp_cfg and not mcp_tools:
         checks.append(
             CheckResult(
