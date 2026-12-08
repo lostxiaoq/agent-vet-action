@@ -12,9 +12,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +36,113 @@ _TOOL_URLS: dict[str, str] = {
 
 _STATUS_RANK: dict[str, int] = {"skipped": 0, "pass": 1, "warn": 2, "fail": 3}
 _GRADE_RANK: dict[str, int] = {"A": 0, "B": 1, "C": 2, "D": 3, "F": 4}
-_VERSION = "1.4.0"
+_VERSION = "1.5.0"
+
+
+def parse_ignore_rules(raw: str) -> frozenset[str]:
+    """Parse comma- or whitespace-separated rule codes into an uppercase frozenset."""
+    if not raw or not raw.strip():
+        return frozenset()
+    return frozenset(tok.upper() for tok in re.split(r"[\s,;]+", raw.strip()) if tok)
+
+
+def filter_ignored_checks(
+    checks: list[CheckResult],
+    ignored_rules: frozenset[str],
+    *,
+    budget_exceeded: bool = False,
+) -> list[CheckResult]:
+    """Filter suppressed findings across all checks and recompute per-check counts & statuses."""
+    if not ignored_rules:
+        return checks
+    updated: list[CheckResult] = []
+    for chk in checks:
+        if chk.status == "skipped" or not chk.findings:
+            updated.append(chk)
+            continue
+        kept = tuple(f for f in chk.findings if f.code.upper() not in ignored_rules)
+        if len(kept) == len(chk.findings):
+            updated.append(chk)
+            continue
+        errors = sum(1 for f in kept if f.severity == "error")
+        warnings = sum(1 for f in kept if f.severity == "warning")
+        is_budget_fail = chk.tool == "context-doctor" and budget_exceeded
+        if errors > 0 or is_budget_fail:
+            new_status = "fail"
+        elif warnings > 0:
+            new_status = "warn"
+        else:
+            new_status = "pass"
+        details = tuple(f"[{f.code}] {f.message}" for f in kept[:5])
+        suppressed_count = len(chk.findings) - len(kept)
+        new_headline = f"{chk.headline} ({suppressed_count} suppressed)"
+        updated.append(
+            replace(
+                chk,
+                status=new_status,
+                errors=errors,
+                warnings=warnings,
+                findings=kept,
+                details=details,
+                headline=new_headline,
+            )
+        )
+    return updated
+
+
+def _escape_gh_data(value: str) -> str:
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _escape_gh_prop(value: str) -> str:
+    return _escape_gh_data(value).replace(":", "%3A").replace(",", "%2C")
+
+
+def _is_safe_rel_path(path: str | None) -> bool:
+    if not path:
+        return False
+    norm = path.replace("\\", "/").strip()
+    if not norm or norm.startswith(("~/", "/", "../")) or "/../" in norm:
+        return False
+    if len(norm) >= 2 and norm[1] == ":":
+        return False
+    return True
+
+
+def render_github_annotations(
+    card: UnifiedScorecard,
+    *,
+    max_annotations: int = 25,
+) -> list[str]:
+    """Render native GitHub Actions workflow commands (::error/::warning) for findings."""
+    all_items: list[tuple[str, UnifiedFinding]] = []
+    for chk in card.checks:
+        if chk.status == "skipped":
+            continue
+        for f in chk.findings:
+            if f.severity in ("error", "warning"):
+                all_items.append((chk.tool, f))
+
+    lines: list[str] = []
+    for tool_name, f in all_items[:max_annotations]:
+        level = "error" if f.severity == "error" else "warning"
+        props: list[str] = []
+        if _is_safe_rel_path(f.path):
+            props.append(f"file={_escape_gh_prop(str(f.path).replace(chr(92), '/'))}")
+            if f.line is not None and f.line > 0:
+                props.append(f"line={f.line}")
+        title = f"{tool_name} [{f.code}] {f.title}"
+        props.append(f"title={_escape_gh_prop(title)}")
+        msg = _escape_gh_data(f.message)
+        lines.append(f"::{level} {','.join(props)}::{msg}")
+
+    overflow = len(all_items) - max_annotations
+    if overflow > 0:
+        lines.append(
+            f"::notice::agent-vet-action omitted {overflow} additional finding(s); "
+            "see Step Summary or SARIF output for the full list."
+        )
+    return lines
 
 
 @dataclass(frozen=True)
@@ -844,6 +951,16 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Maximum allowed total token increase vs --baseline-json.",
     )
+    parser.add_argument(
+        "--ignore-rules",
+        default="",
+        help="Comma- or space-separated rule codes to suppress across all tools.",
+    )
+    parser.add_argument(
+        "--github-annotations",
+        action="store_true",
+        help="Emit native GitHub Actions ::error/::warning inline PR annotations.",
+    )
     parser.add_argument("--format", choices=("terminal", "markdown", "json"), default="terminal")
     parser.add_argument("--sarif-output", default="", help="Optional path to write SARIF 2.1.0.")
     parser.add_argument("--json-output", default="", help="Optional path to write JSON scorecard.")
@@ -959,6 +1076,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             checks.append(parse_skill_lock_report(lock_json))
 
+    ignored_rules = parse_ignore_rules(args.ignore_rules)
+    checks = filter_ignored_checks(checks, ignored_rules, budget_exceeded=budget_exceeded)
+
     card = UnifiedScorecard(
         target=str(root),
         checks=tuple(checks),
@@ -996,6 +1116,10 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(md + "\n")
     else:
         sys.stdout.write(render_scorecard_terminal(card, diff=diff) + "\n")
+
+    if args.github_annotations:
+        for ann_line in render_github_annotations(card):
+            sys.stdout.write(ann_line + "\n")
 
     if args.fail_on_error and card.overall_status == "fail":
         return 1

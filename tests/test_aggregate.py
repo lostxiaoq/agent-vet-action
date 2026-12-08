@@ -657,3 +657,152 @@ def test_mcp_tools_lockfile_auto_detection_drift_and_sarif(
     assert "mcp-status=fail" in gh_kv
     assert "overall-status=fail" in gh_kv
 
+
+def test_github_annotations_escaping_paths_and_cap() -> None:
+    card = agg.UnifiedScorecard(
+        target="/repo",
+        checks=(
+            agg.CheckResult(
+                tool="context-doctor",
+                status="fail",
+                grade="F",
+                headline="2 error(s)",
+                errors=2,
+                findings=(
+                    agg.UnifiedFinding(
+                        code="CD018",
+                        severity="error",
+                        title="Boundary tag: breakout, 100%",
+                        message="Found </system-reminder>\nFix immediately (100%).",
+                        path="CLAUDE.md",
+                        line=12,
+                    ),
+                    agg.UnifiedFinding(
+                        code="CD012",
+                        severity="error",
+                        title="Hidden Unicode",
+                        message="Invisible char in global file",
+                        path="~/.claude/CLAUDE.md",
+                        line=3,
+                    ),
+                ),
+            ),
+            agg.CheckResult(
+                tool="skill-vet",
+                status="warn",
+                grade="B",
+                headline="1 warning(s)",
+                warnings=1,
+                findings=(
+                    agg.UnifiedFinding(
+                        code="SV017",
+                        severity="warning",
+                        title="Unpinned remote runner",
+                        message="Unpinned npx package",
+                        path="skills/demo/SKILL.md",
+                        line=9,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    lines = agg.render_github_annotations(card, max_annotations=2)
+    assert len(lines) == 3  # 2 annotations + 1 truncation notice
+    assert lines[0].startswith(
+        "::error file=CLAUDE.md,line=12,"
+        "title=context-doctor [CD018] Boundary tag%3A breakout%2C 100%25::"
+    )
+    assert "%0A" in lines[0] and "100%25" in lines[0]
+    # Unsafe home path must NOT be emitted as file=
+    assert lines[1].startswith("::error title=context-doctor [CD012] Hidden Unicode::")
+    assert "file=" not in lines[1]
+    assert lines[2].startswith("::notice::")
+    assert "1 additional finding" in lines[2]
+
+
+def test_ignore_rules_suppresses_findings_across_tools_and_recomputes_status(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    sample = tmp_path / "repo"
+    sample.mkdir()
+    (sample / ".mcp.json").write_text('{"mcpServers":{}}', encoding="utf-8")
+
+    def _fake_run(cmd: list[str]) -> dict:
+        if cmd[0] == "context-doctor":
+            return {
+                "summary": {"total_startup_tokens": 400, "grade": "C", "health_score": 70},
+                "diagnostics": [
+                    {
+                        "code": "CD018",
+                        "severity": "error",
+                        "title": "Boundary tag",
+                        "message": "Raw tag",
+                        "path": "AGENTS.md",
+                    }
+                ],
+            }
+        if cmd[:2] == ["mcp-vet", "audit"]:
+            return {
+                "activeServerCount": 1,
+                "configFindings": [
+                    {
+                        "code": "MC007",
+                        "severity": "error",
+                        "server": "docker_srv",
+                        "title": "Sensitive mount",
+                        "message": "docker.sock mount",
+                    }
+                ],
+                "toolFindings": [],
+            }
+        if cmd[0] == "skill-vet":
+            return {
+                "summary": {"skill_count": 1, "grade": "B", "score": 88},
+                "skills": [{"name": "demo", "description_tokens": 20}],
+                "findings": [
+                    {
+                        "code": "SV017",
+                        "severity": "warning",
+                        "title": "Unpinned runner",
+                        "message": "npx foo",
+                        "path": "skills/demo/SKILL.md",
+                        "line": 5,
+                    }
+                ],
+            }
+        raise AssertionError(f"Unexpected cmd: {cmd}")
+
+    monkeypatch.setattr(agg, "_run_json_cmd", _fake_run)
+    sarif_out = tmp_path / "suppressed.sarif"
+    gh_out = tmp_path / "gh_suppressed.txt"
+
+    rc = agg.main(
+        [
+            "--path",
+            str(sample),
+            "--ignore-rules",
+            "cd018, MC007 sv017",
+            "--fail-on-error",
+            "--fail-on-warning",
+            "--github-annotations",
+            "--sarif-output",
+            str(sarif_out),
+            "--summary-file",
+            "",
+            "--output-file",
+            str(gh_out),
+        ]
+    )
+    assert rc == 0
+    stdout = capsys.readouterr().out
+    assert "::error" not in stdout
+    assert "::warning" not in stdout
+
+    sarif = json.loads(sarif_out.read_text(encoding="utf-8"))
+    assert all(len(run["results"]) == 0 for run in sarif["runs"])
+    gh_kv = gh_out.read_text(encoding="utf-8")
+    assert "overall-status=pass" in gh_kv
+    assert "total-errors=0" in gh_kv
+    assert "total-warnings=0" in gh_kv
+

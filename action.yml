@@ -70,18 +70,26 @@ inputs:
     description: "Optional file path to write the unified Markdown scorecard (e.g. for PR comments)."
     required: false
     default: ""
+  ignore-rules:
+    description: "Optional comma- or space-separated rule codes to suppress across the suite (e.g. CD006,SV017)."
+    required: false
+    default: ""
+  annotations:
+    description: "Emit native GitHub Actions inline PR workflow annotations (::error/::warning)."
+    required: false
+    default: "true"
   context-doctor-ref:
     description: "Git ref of lostxiaoq/context-doctor to run."
     required: false
-    default: "v1.3.0"
+    default: "v1.4.0"
   mcp-vet-ref:
     description: "Git ref of lostxiaoq/mcp-vet to run."
     required: false
-    default: "v1.3.0"
+    default: "v1.4.0"
   skill-vet-ref:
     description: "Git ref of lostxiaoq/skill-vet to run."
     required: false
-    default: "v1.3.0"
+    default: "v1.4.0"
 
 outputs:
   overall-status:
@@ -210,5 +218,11 @@ runs:
         fi
         if [ -n "${{ inputs.markdown-output }}" ]; then
           ARGS+=(--markdown-output "${{ inputs.markdown-output }}")
+        fi
+        if [ -n "${{ inputs.ignore-rules }}" ]; then
+          ARGS+=(--ignore-rules "${{ inputs.ignore-rules }}")
+        fi
+        if [ "${{ inputs.annotations }}" = "true" ]; then
+          ARGS+=(--github-annotations)
         fi
         python3 "${{ github.action_path }}/scripts/aggregate.py" "${ARGS[@]}"

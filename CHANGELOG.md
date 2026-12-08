@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.5.0] - 2026-12-08
+
+### Added
+- **Native GitHub Actions Inline PR Annotations (`annotations: "true"` / `--github-annotations`)**: Emits escaped `::error` and `::warning` workflow commands with safe repo-relative `file=` and `line=` locations directly on PR diffs (capped at 25 with a `::notice::` summary), giving immediate inline feedback even without GitHub Code Scanning.
+- **Unified Suite-Wide Rule Suppression (`ignore-rules` / `--ignore-rules`)**: Suppresses comma/whitespace-separated rule codes (e.g. `CD006,MC002,SV017`) uniformly across all 6 checks while deterministically recomputing counts, statuses, SARIF, and annotations.
+
+### Changed
+- Upgraded default suite tool pins to **`v1.4.0`** across `context-doctor` (`CD018` prompt-boundary breakout & `CD019` hidden HTML comment injection), `mcp-vet` (`MV019` deceptive/contradictory annotations, `MC007` sensitive container socket/credential mounts, & `MV016` boundary tags), and `skill-vet` (`SV016` boundary breakout, `SV017` unpinned remote runners, & bundled `references/` security scanning).
+
 ## [1.4.0] - 2026-12-07
 
 ### Added

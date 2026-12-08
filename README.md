@@ -7,9 +7,9 @@
 
 `agent-vet-action` runs the complete `lostxiaoq` zero-dependency AI Agent DevTools Suite in a single CI step and publishes a unified **AI Agent Security & Context Scorecard** directly into `$GITHUB_STEP_SUMMARY`:
 
-1. **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** (`v1.3.0`) — Audits `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor `.mdc` rules, startup token budgets, mirror drift (`CD013`), Trojan Source (`CD012`), plaintext secrets (`CD007`/`CD010`), `.claude/settings.json` hook RCE / wildcard permissions (`CD014`/`CD015`), and `@import` root-escape / cycles (`CD016`/`CD017`).
-2. **[`mcp-vet`](https://github.com/lostxiaoq/mcp-vet)** (`v1.3.0`) — Auto-detects `.mcp.json` / `.cursor/mcp.json` / `.vscode/mcp.json` (plus optional `tools/list` snapshots & `mcp-tools.lock.json` rug-pull verification `MVLOCK`) to audit hardcoded secrets (`MC001`/`MC006`), unpinned `npx`/`uvx`/Docker/Podman runners, privileged containers (`MC004`), tool poisoning, cross-tool shadowing, and Claude/OpenAI/Gemini schema compatibility (`MC001`–`MC006`, `MV001`–`MV018`).
-3. **[`skill-vet`](https://github.com/lostxiaoq/skill-vet)** (`v1.3.0`) — Scans Agent Skills (`SKILL.md` + bundled `scripts/`) for hidden Unicode, dangerous shell pipelines, obfuscated dynamic `exec`/`eval`, symlink/Markdown link escapes, broad `allowed-tools` grants, opaque compiled binary drops (`SV015`), broken links, trigger bloat (`SV001`–`SV015`), and auto-verifies `skills.lock.json` SHA-256 integrity (`SVLOCK`).
+1. **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** (`v1.4.0`) — Audits `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor `.mdc` rules, startup token budgets, mirror drift (`CD013`), Trojan Source (`CD012`), plaintext secrets (`CD007`/`CD010`), `.claude/settings.json` hook RCE / wildcard permissions (`CD014`/`CD015`), `@import` root-escape / cycles (`CD016`/`CD017`), harness prompt-boundary tag breakout (`CD018`), and hidden HTML comment prompt injection (`CD019`).
+2. **[`mcp-vet`](https://github.com/lostxiaoq/mcp-vet)** (`v1.4.0`) — Auto-detects `.mcp.json` / `.cursor/mcp.json` / `.vscode/mcp.json` (plus optional `tools/list` snapshots & `mcp-tools.lock.json` rug-pull verification `MVLOCK`) to audit hardcoded secrets (`MC001`/`MC006`), unpinned `npx`/`uvx`/Docker/Podman runners, privileged containers (`MC004`), sensitive container socket/credential mounts (`MC007`), tool poisoning, cross-tool shadowing, deceptive annotations (`MV019`), and Claude/OpenAI/Gemini schema compatibility (`MC001`–`MC007`, `MV001`–`MV019`).
+3. **[`skill-vet`](https://github.com/lostxiaoq/skill-vet)** (`v1.4.0`) — Scans Agent Skills (`SKILL.md`, bundled `scripts/`, & `references/`) for hidden Unicode, dangerous shell pipelines, obfuscated dynamic `exec`/`eval`, symlink/Markdown link escapes, broad `allowed-tools` grants, opaque compiled binary drops (`SV015`), prompt-boundary tag breakout (`SV016`), unpinned remote runners (`SV017`), broken links, trigger bloat (`SV001`–`SV017`), and auto-verifies `skills.lock.json` SHA-256 integrity (`SVLOCK`).
 
 ## Quick Start
 
@@ -38,7 +38,7 @@ jobs:
 ### With MCP `tools/list` Snapshot, OpenAI Strict Mode & PR Baseline Diff Gate
 
 ```yaml
-- uses: lostxiaoq/agent-vet-action@v1.3.0
+- uses: lostxiaoq/agent-vet-action@v1.5.0
   with:
     path: .
     context-max-tokens: 8000
@@ -72,9 +72,11 @@ jobs:
 | `sarif-output` | `""` | Optional path to write a unified multi-run SARIF 2.1.0 file for GitHub Code Scanning |
 | `json-output` | `""` | Optional path to write the unified JSON scorecard |
 | `markdown-output` | `""` | Optional path to write the unified Markdown scorecard (e.g. for PR comment bots) |
-| `context-doctor-ref` | `v1.3.0` | Pinned git ref of `lostxiaoq/context-doctor` |
-| `mcp-vet-ref` | `v1.3.0` | Pinned git ref of `lostxiaoq/mcp-vet` |
-| `skill-vet-ref` | `v1.3.0` | Pinned git ref of `lostxiaoq/skill-vet` |
+| `ignore-rules` | `""` | Optional comma- or space-separated rule codes to suppress across the suite (e.g. `CD006,SV017`) |
+| `annotations` | `"true"` | Emit native GitHub Actions `::error`/`::warning` inline PR annotations |
+| `context-doctor-ref` | `v1.4.0` | Pinned git ref of `lostxiaoq/context-doctor` |
+| `mcp-vet-ref` | `v1.4.0` | Pinned git ref of `lostxiaoq/mcp-vet` |
+| `skill-vet-ref` | `v1.4.0` | Pinned git ref of `lostxiaoq/skill-vet` |
 
 ## Outputs
 
