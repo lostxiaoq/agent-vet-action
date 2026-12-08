@@ -806,3 +806,142 @@ def test_ignore_rules_suppresses_findings_across_tools_and_recomputes_status(
     assert "total-errors=0" in gh_kv
     assert "total-warnings=0" in gh_kv
 
+
+def test_rule_counts_and_unified_badge_svg_and_json(tmp_path: Path, monkeypatch, capsys) -> None:
+    pass_card = agg.UnifiedScorecard(
+        target="/repo",
+        checks=(
+            agg.CheckResult(
+                tool="context-doctor", status="pass", grade="A", headline="ok", tokens=1450
+            ),
+            agg.CheckResult(tool="skill-vet", status="skipped", grade="-", headline="none"),
+        ),
+    )
+    assert pass_card.rule_counts == {}
+    pass_json = json.loads(agg.render_scorecard_badge_json(pass_card))
+    assert pass_json == {
+        "schemaVersion": 1,
+        "label": "agent vet",
+        "message": "passing · 1.4k tok",
+        "color": "brightgreen",
+    }
+    pass_svg = agg.render_scorecard_badge_svg(pass_card, label="A & B <vet>")
+    assert pass_svg.startswith("<svg ")
+    assert "A &amp; B &lt;vet&gt;" in pass_svg
+    assert "passing · 1.4k tok" in pass_svg
+    assert "#4c1" in pass_svg
+
+    warn_card = agg.UnifiedScorecard(
+        target="/repo",
+        checks=(
+            agg.CheckResult(
+                tool="context-doctor",
+                status="warn",
+                grade="B",
+                headline="warn",
+                warnings=2,
+                findings=(
+                    agg.UnifiedFinding(
+                        code="CD021", severity="warning", title="Unpinned", message="m1"
+                    ),
+                    agg.UnifiedFinding(
+                        code="cd021", severity="warning", title="Unpinned", message="m2"
+                    ),
+                ),
+            ),
+        ),
+    )
+    assert warn_card.rule_counts == {"CD021": 2}
+    warn_json = json.loads(agg.render_scorecard_badge_json(warn_card))
+    assert warn_json["color"] == "yellow"
+    assert warn_json["message"] == "2 warnings"
+
+    budget_fail_card = agg.UnifiedScorecard(
+        target="/repo",
+        checks=(agg.CheckResult(tool="context-doctor", status="pass", grade="A", headline="ok"),),
+        budget_exceeded=True,
+        budget_note="over budget",
+    )
+    budget_json = json.loads(agg.render_scorecard_badge_json(budget_fail_card))
+    assert budget_json["color"] == "red"
+    assert budget_json["message"] == "budget exceeded"
+
+    # End-to-end CLI --badge-output (.svg and .json) + rule_counts in --json-output
+    sample = tmp_path / "repo"
+    sample.mkdir()
+
+    def _fake_run(cmd: list[str]) -> dict:
+        if cmd[0] == "context-doctor":
+            return {
+                "summary": {"total_startup_tokens": 600, "grade": "C", "health_score": 70},
+                "diagnostics": [
+                    {
+                        "code": "CD020",
+                        "severity": "error",
+                        "title": "Cleartext HTTP MCP",
+                        "message": "http://api.example.com",
+                        "path": ".mcp.json",
+                    }
+                ],
+            }
+        if cmd[0] == "skill-vet":
+            return {
+                "summary": {"skill_count": 1, "grade": "F", "health_score": 40, "errors": 1},
+                "skills": [{"name": "demo", "description_tokens": 20}],
+                "findings": [
+                    {
+                        "code": "SV019",
+                        "severity": "error",
+                        "title": "Image beacon",
+                        "message": "exfil beacon",
+                        "path": "skills/demo/SKILL.md",
+                        "line": 7,
+                    }
+                ],
+            }
+        raise AssertionError(f"Unexpected cmd: {cmd}")
+
+    monkeypatch.setattr(agg, "_run_json_cmd", _fake_run)
+    badge_svg_path = tmp_path / "out" / "badge.svg"
+    badge_json_path = tmp_path / "out" / "badge.json"
+    scorecard_json = tmp_path / "out" / "scorecard.json"
+
+    rc_svg = agg.main(
+        [
+            "--path",
+            str(sample),
+            "--json-output",
+            str(scorecard_json),
+            "--badge-output",
+            str(badge_svg_path),
+            "--summary-file",
+            "",
+            "--output-file",
+            "",
+        ]
+    )
+    assert rc_svg == 0
+    capsys.readouterr()
+    sc = json.loads(scorecard_json.read_text(encoding="utf-8"))
+    assert sc["rule_counts"] == {"CD020": 1, "SV019": 1}
+    svg_text = badge_svg_path.read_text(encoding="utf-8")
+    assert "2 errors" in svg_text and "#e05d44" in svg_text
+
+    rc_json = agg.main(
+        [
+            "--path",
+            str(sample),
+            "--badge-output",
+            str(badge_json_path),
+            "--summary-file",
+            "",
+            "--output-file",
+            "",
+        ]
+    )
+    assert rc_json == 0
+    capsys.readouterr()
+    bj = json.loads(badge_json_path.read_text(encoding="utf-8"))
+    assert bj["message"] == "2 errors"
+    assert bj["color"] == "red"
+

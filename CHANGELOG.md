@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.6.0] - 2026-12-08
+
+### Added
+- **Unified Suite Health Badge Export (`badge-output` / `--badge-output`)**: Generates a zero-dependency standalone flat SVG badge (`.svg`) or shields.io dynamic endpoint JSON payload (`.json`, auto-detected by extension) reflecting combined suite status (`passing · <tok>`, `<N> warning(s)`, `<N> error(s)`, or `budget exceeded`).
+- **Rule-Code Frequency Breakdown (`rule_counts`)**: Adds a sorted `rule_counts` map (e.g. `{"CD020": 1, "SV019": 2}`) to the unified JSON scorecard (`json-output`) for easy CI dashboards and PR bots.
+
+### Changed
+- Upgraded default suite tool pins to **`v1.5.0`** across `context-doctor` (`CD020` cleartext remote `http://` MCP URLs & `CD021` unpinned remote runners in project MCP configs), `mcp-vet` (`MV020` MCP `outputSchema` compliance & `MC008` runtime/linker injection & TLS bypass env vars), and `skill-vet` (`SV018` runtime/linker injection & TLS bypass & `SV019` Markdown image exfiltration beacons & unsafe link schemes).
+- Updated live `action-e2e` CI to exercise `badge-output: agent-vet-badge.svg` and verify `rule_counts` across all 6 live `v1.5.0` checks.
+
 ## [1.5.0] - 2026-12-08
 
 ### Added

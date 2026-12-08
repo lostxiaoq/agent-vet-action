@@ -70,6 +70,10 @@ inputs:
     description: "Optional file path to write the unified Markdown scorecard (e.g. for PR comments)."
     required: false
     default: ""
+  badge-output:
+    description: "Optional file path to write a unified suite health badge (.svg or shields.io .json)."
+    required: false
+    default: ""
   ignore-rules:
     description: "Optional comma- or space-separated rule codes to suppress across the suite (e.g. CD006,SV017)."
     required: false
@@ -81,15 +85,15 @@ inputs:
   context-doctor-ref:
     description: "Git ref of lostxiaoq/context-doctor to run."
     required: false
-    default: "v1.4.0"
+    default: "v1.5.0"
   mcp-vet-ref:
     description: "Git ref of lostxiaoq/mcp-vet to run."
     required: false
-    default: "v1.4.0"
+    default: "v1.5.0"
   skill-vet-ref:
     description: "Git ref of lostxiaoq/skill-vet to run."
     required: false
-    default: "v1.4.0"
+    default: "v1.5.0"
 
 outputs:
   overall-status:
@@ -218,6 +222,9 @@ runs:
         fi
         if [ -n "${{ inputs.markdown-output }}" ]; then
           ARGS+=(--markdown-output "${{ inputs.markdown-output }}")
+        fi
+        if [ -n "${{ inputs.badge-output }}" ]; then
+          ARGS+=(--badge-output "${{ inputs.badge-output }}")
         fi
         if [ -n "${{ inputs.ignore-rules }}" ]; then
           ARGS+=(--ignore-rules "${{ inputs.ignore-rules }}")

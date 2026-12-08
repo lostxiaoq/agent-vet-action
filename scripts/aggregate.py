@@ -18,6 +18,7 @@ import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape as _xml_escape
 
 _SARIF_SCHEMA = (
     "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/"
@@ -36,7 +37,7 @@ _TOOL_URLS: dict[str, str] = {
 
 _STATUS_RANK: dict[str, int] = {"skipped": 0, "pass": 1, "warn": 2, "fail": 3}
 _GRADE_RANK: dict[str, int] = {"A": 0, "B": 1, "C": 2, "D": 3, "F": 4}
-_VERSION = "1.5.0"
+_VERSION = "1.6.0"
 
 
 def parse_ignore_rules(raw: str) -> frozenset[str]:
@@ -288,6 +289,17 @@ class UnifiedScorecard:
     def total_tokens(self) -> int:
         return sum(c.tokens for c in self.checks)
 
+    @property
+    def rule_counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for chk in self.checks:
+            if chk.status == "skipped":
+                continue
+            for finding in chk.findings:
+                code = finding.code.upper()
+                counts[code] = counts.get(code, 0) + 1
+        return dict(sorted(counts.items()))
+
     def to_dict(self, diff: ScorecardDiff | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "target": self.target,
@@ -297,6 +309,7 @@ class UnifiedScorecard:
             "total_tokens": self.total_tokens,
             "budget_exceeded": self.budget_exceeded,
             "budget_note": self.budget_note,
+            "rule_counts": self.rule_counts,
             "checks": [c.to_dict() for c in self.checks],
         }
         if diff is not None:
@@ -861,6 +874,79 @@ def render_scorecard_sarif(card: UnifiedScorecard, version: str = _VERSION) -> s
     return json.dumps(build_unified_sarif(card, version=version), indent=2, ensure_ascii=False)
 
 
+def _format_compact_tokens(tokens: int) -> str:
+    if tokens >= 1000:
+        return f"{tokens / 1000:.1f}k tok"
+    return f"{tokens} tok"
+
+
+def _badge_fields(card: UnifiedScorecard, label: str = "agent vet") -> tuple[str, str, str, str]:
+    """Return (label, message, shields_color, hex_color) for a unified suite badge."""
+    status = card.overall_status
+    if status == "pass":
+        msg = (
+            f"passing · {_format_compact_tokens(card.total_tokens)}"
+            if card.total_tokens > 0
+            else "passing"
+        )
+        return label, msg, "brightgreen", "#4c1"
+    if status == "warn":
+        noun = "warning" if card.total_warnings == 1 else "warnings"
+        return label, f"{card.total_warnings} {noun}", "yellow", "#dfb317"
+    if card.total_errors > 0:
+        noun = "error" if card.total_errors == 1 else "errors"
+        return label, f"{card.total_errors} {noun}", "red", "#e05d44"
+    return label, "budget exceeded", "red", "#e05d44"
+
+
+def render_scorecard_badge_json(card: UnifiedScorecard, label: str = "agent vet") -> str:
+    """Render a shields.io dynamic endpoint JSON badge payload."""
+    lbl, msg, color, _ = _badge_fields(card, label=label)
+    payload = {
+        "schemaVersion": 1,
+        "label": lbl,
+        "message": msg,
+        "color": color,
+    }
+    return json.dumps(payload, indent=2, ensure_ascii=False)
+
+
+def render_scorecard_badge_svg(card: UnifiedScorecard, label: str = "agent vet") -> str:
+    """Render a standalone zero-dependency flat SVG health badge."""
+    lbl, msg, _, hex_color = _badge_fields(card, label=label)
+    safe_label = _xml_escape(lbl)
+    safe_msg = _xml_escape(msg)
+    label_w = max(56, int(len(lbl) * 6.8) + 14)
+    msg_w = max(56, int(len(msg) * 6.8) + 14)
+    total_w = label_w + msg_w
+    label_x = label_w * 5
+    msg_x = (label_w + msg_w / 2) * 10
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="20" '
+        f'role="img" aria-label="{safe_label}: {safe_msg}">\n'
+        f"  <title>{safe_label}: {safe_msg}</title>\n"
+        f'  <linearGradient id="s" x2="0" y2="100%">\n'
+        f'    <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>\n'
+        f'    <stop offset="1" stop-opacity=".1"/>\n'
+        f"  </linearGradient>\n"
+        f'  <clipPath id="r"><rect width="{total_w}" height="20" rx="3" fill="#fff"/></clipPath>\n'
+        f'  <g clip-path="url(#r)">\n'
+        f'    <rect width="{label_w}" height="20" fill="#555"/>\n'
+        f'    <rect x="{label_w}" width="{msg_w}" height="20" fill="{hex_color}"/>\n'
+        f'    <rect width="{total_w}" height="20" fill="url(#s)"/>\n'
+        f"  </g>\n"
+        f'  <g fill="#fff" text-anchor="middle" '
+        f'font-family="Verdana,Geneva,DejaVu Sans,sans-serif" '
+        f'text-rendering="geometricPrecision" font-size="110">\n'
+        f'    <text x="{label_x}" y="140" transform="scale(.1)" fill="#fff">'
+        f"{safe_label}</text>\n"
+        f'    <text x="{msg_x:.0f}" y="140" transform="scale(.1)" fill="#fff">'
+        f"{safe_msg}</text>\n"
+        f"  </g>\n"
+        f"</svg>"
+    )
+
+
 def _run_json_cmd(cmd: list[str]) -> dict[str, Any]:
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     stdout = proc.stdout.strip()
@@ -966,6 +1052,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json-output", default="", help="Optional path to write JSON scorecard.")
     parser.add_argument(
         "--markdown-output", default="", help="Optional path to write Markdown scorecard."
+    )
+    parser.add_argument(
+        "--badge-output",
+        default="",
+        help="Optional path to write a unified suite health badge (.svg or shields.io .json).",
     )
     parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY", ""))
     parser.add_argument("--output-file", default=os.environ.get("GITHUB_OUTPUT", ""))
@@ -1105,6 +1196,15 @@ def main(argv: list[str] | None = None) -> int:
         md_path = Path(args.markdown_output)
         md_path.parent.mkdir(parents=True, exist_ok=True)
         md_path.write_text(md + "\n", encoding="utf-8")
+    if args.badge_output:
+        badge_path = Path(args.badge_output)
+        badge_path.parent.mkdir(parents=True, exist_ok=True)
+        badge_content = (
+            render_scorecard_badge_json(card)
+            if badge_path.suffix.lower() == ".json"
+            else render_scorecard_badge_svg(card)
+        )
+        badge_path.write_text(badge_content + "\n", encoding="utf-8")
     if args.summary_file:
         with Path(args.summary_file).open("a", encoding="utf-8") as fh:
             fh.write(md + "\n")
